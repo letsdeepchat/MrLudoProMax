@@ -19,10 +19,23 @@ android {
         applicationId = "com.ludoultra"
         minSdk = 26
         targetSdk = 35
-        versionCode = 7
-        versionName = "1.6.0"
+        versionCode = 8
+        versionName = "1.7.0"
         // Ship only the languages we translate (also trims library strings and the generated locale list).
         resourceConfigurations += listOf("en", "hi", "ta", "te", "kn", "mr", "gu", "bn", "ml", "es", "ar", "fr")
+    }
+
+    // Online-room endpoints: gradle.properties, -P flags or environment variables. See README "Online rooms".
+    defaultConfig {
+        fun setting(name: String, fallback: String = "") = (providers.gradleProperty(name).orNull ?: System.getenv(name)?.ifEmpty { null } ?: fallback)
+            .replace("\\", "\\\\").replace("\"", "\\\"").let { "\"$it\"" }
+        buildConfigField("String", "ROOM_SERVER_URL", setting("LUDO_ROOM_SERVER_URL"))
+        buildConfigField("String", "STUN_URLS", setting("LUDO_STUN_URLS", "stun:stun.l.google.com:19302"))
+        buildConfigField("String", "TURN_URLS", setting("LUDO_TURN_URLS"))
+        buildConfigField("String", "TURN_USERNAME", setting("LUDO_TURN_USERNAME"))
+        buildConfigField("String", "TURN_PASSWORD", setting("LUDO_TURN_PASSWORD"))
+        // WebRTC is native code; phones are ARM. Leaving out the x86 emulator builds halves the APK.
+        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
     }
 
     buildTypes {
@@ -38,8 +51,8 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    buildFeatures { compose = true }
-    packaging { resources.excludes += setOf("/META-INF/{AL2.0,LGPL2.1}", "DebugProbesKt.bin", "kotlin-tooling-metadata.json") }
+    buildFeatures { compose = true; buildConfig = true }
+    packaging { jniLibs.useLegacyPackaging = true; resources.excludes += setOf("/META-INF/{AL2.0,LGPL2.1}", "DebugProbesKt.bin", "kotlin-tooling-metadata.json") }
     androidResources { generateLocaleConfig = true }
     testOptions { unitTests { isIncludeAndroidResources = true; all { it.maxHeapSize = "2g"; it.systemProperty("robolectric.pixelCopyRenderMode", "hardware"); it.systemProperty("robolectric.offline", "true"); it.systemProperty("robolectric.dependency.dir", robolectricJars.get().asFile.absolutePath); it.dependsOn(copyRobolectricJars) } } }
 }
@@ -51,6 +64,9 @@ dependencies {
     implementation(project(":core:data"))
     implementation(project(":core:sound"))
     implementation(project(":core:session"))
+    implementation(project(":core:room"))
+    implementation(project(":core:voice"))
+    implementation(project(":feature:room"))
     implementation(project(":feature:home"))
     implementation(project(":feature:setup"))
     implementation(project(":feature:board"))

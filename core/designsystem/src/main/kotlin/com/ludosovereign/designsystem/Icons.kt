@@ -58,3 +58,42 @@ val MusicIcon: ImageVector by lazy {
         }
     }.build()
 }
+
+private fun ImageVector.Builder.strokes(block: androidx.compose.ui.graphics.vector.PathBuilder.() -> Unit) =
+    path(stroke = SolidColor(Color.Black), strokeLineWidth = 2f, strokeLineCap = androidx.compose.ui.graphics.StrokeCap.Round, pathBuilder = block)
+
+private fun ImageVector.Builder.microphone() {
+    path(fill = SolidColor(Color.Black)) {
+        moveTo(9f, 5f); arcToRelative(3f, 3f, 0f, false, true, 6f, 0f); lineTo(15f, 11f)
+        arcToRelative(3f, 3f, 0f, false, true, -6f, 0f); close()
+    }
+    strokes { moveTo(6f, 11f); arcToRelative(6f, 6f, 0f, false, false, 12f, 0f); moveTo(12f, 17f); lineTo(12f, 21f); moveTo(9f, 21f); lineTo(15f, 21f) }
+}
+
+val MicIcon: ImageVector by lazy { ImageVector.Builder("Mic", 24.dp, 24.dp, 24f, 24f).apply { microphone() }.build() }
+
+val MicOffIcon: ImageVector by lazy {
+    ImageVector.Builder("MicOff", 24.dp, 24.dp, 24f, 24f).apply { microphone(); strokes { moveTo(4f, 3f); lineTo(20f, 21f) } }.build()
+}
+
+/** Loudspeaker with sound waves: call audio plays on the speaker. */
+val SpeakerIcon: ImageVector by lazy {
+    ImageVector.Builder("Speaker", 24.dp, 24.dp, 24f, 24f).apply {
+        path(fill = SolidColor(Color.Black)) { moveTo(3f, 9f); lineTo(7f, 9f); lineTo(12f, 4f); lineTo(12f, 20f); lineTo(7f, 15f); lineTo(3f, 15f); close() }
+        strokes { moveTo(15.5f, 8.5f); arcToRelative(5f, 5f, 0f, false, true, 0f, 7f); moveTo(18f, 5.5f); arcToRelative(9f, 9f, 0f, false, true, 0f, 13f) }
+    }.build()
+}
+
+/** Phone handset: call audio plays on the earpiece or headset. */
+val EarpieceIcon: ImageVector by lazy {
+    ImageVector.Builder("Earpiece", 24.dp, 24.dp, 24f, 24f).apply {
+        path(fill = SolidColor(Color.Black)) {
+            moveTo(6.6f, 10.8f); curveToRelative(1.4f, 2.8f, 3.8f, 5.1f, 6.6f, 6.6f); lineToRelative(2.2f, -2.2f)
+            curveToRelative(0.3f, -0.3f, 0.7f, -0.4f, 1f, -0.2f); curveToRelative(1.1f, 0.4f, 2.3f, 0.6f, 3.6f, 0.6f)
+            curveToRelative(0.6f, 0f, 1f, 0.4f, 1f, 1f); lineTo(21f, 20f); curveToRelative(0f, 0.6f, -0.4f, 1f, -1f, 1f)
+            curveToRelative(-9.4f, 0f, -17f, -7.6f, -17f, -17f); curveToRelative(0f, -0.6f, 0.4f, -1f, 1f, -1f); lineToRelative(3.5f, 0f)
+            curveToRelative(0.6f, 0f, 1f, 0.4f, 1f, 1f); curveToRelative(0f, 1.3f, 0.2f, 2.5f, 0.6f, 3.6f)
+            curveToRelative(0.1f, 0.4f, 0f, 0.7f, -0.2f, 1f); close()
+        }
+    }.build()
+}

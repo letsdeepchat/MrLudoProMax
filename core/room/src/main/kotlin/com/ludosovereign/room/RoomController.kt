@@ -141,7 +141,8 @@ class RoomController(
 
     // ---- Public surface --------------------------------------------------------------------------
 
-    fun join(url: String, code: String, name: String, identity: RoomIdentity, create: Boolean) {
+    /** [game] is what the room starts with if this phone turns out to be its first member. */
+    fun join(url: String, code: String, name: String, identity: RoomIdentity, create: Boolean, game: RoomGame = RoomGame.LUDO) {
         if (!debouncer.allow("join")) return
         scope.launch {
             if (_state.value.status != RoomStatus.IDLE) return@launch
@@ -153,7 +154,7 @@ class RoomController(
                 else -> null
             }
             if (problem != null) { _state.update { it.copy(error = problem) }; return@launch }
-            _state.value = RoomUiState(RoomStatus.CONNECTING, code = normalized, selfId = identity.memberId)
+            _state.value = RoomUiState(RoomStatus.CONNECTING, code = normalized, selfId = identity.memberId, lobby = LobbyState(game = game))
             connection = scope.launch { connect(Params(url, normalized, name.trim(), identity, create)) }
         }
     }

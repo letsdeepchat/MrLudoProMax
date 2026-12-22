@@ -99,7 +99,8 @@ sealed interface SetupResult {
     data class Snakes(val state: SnlState) : SetupResult
 }
 
-private class PlayerRow(name: String, kind: PlayerKind, tier: BotTier, color: Int) {
+private class PlayerRow(name: String?, kind: PlayerKind, tier: BotTier, color: Int) {
+    /** What the user typed, or null while the row still shows its default label. */
     var name by mutableStateOf(name)
     var kind by mutableStateOf(kind)
     var tier by mutableStateOf(tier)
@@ -123,6 +124,12 @@ fun SetupScreen(
     undoDefault: Boolean,
     onBack: () -> Unit,
     onStart: (SetupResult) -> Unit,
+    /** Saves the first player's name as this phone's username. */
+    onProfileName: (String) -> Unit = {},
+    /** Room-code entry, and the lobby once inside a room. */
+    roomPanel: @Composable (GameType) -> Unit = {},
+    /** The lobby replaces the offline controls while in a room. */
+    inRoom: Boolean = false,
 ) {
     var type by remember { mutableStateOf(initialType) }
     var board by remember { mutableStateOf(BoardTopology.CLASSIC_4) }
@@ -142,7 +149,7 @@ fun SetupScreen(
     val playerName = stringResource(R.string.player_name)
     val rows = remember {
         mutableStateListOf<PlayerRow>().apply {
-            for (i in 0 until 6) add(PlayerRow(if (i == 0) profileName else "$botName ${i + 1}",
+            for (i in 0 until 6) add(PlayerRow(if (i == 0) profileName.ifBlank { null } else null,
                 if (i == 0) PlayerKind.HUMAN else PlayerKind.BOT, BotTier.GRANDMASTER, i))
         }
     }
@@ -163,9 +170,16 @@ fun SetupScreen(
 
     fun toggleKind(i: Int) {
         val r = rows[i]
-        val wasDefault = r.name == "$botName ${i + 1}" || r.name == "$playerName ${i + 1}"
         r.kind = if (r.kind == PlayerKind.BOT) PlayerKind.HUMAN else PlayerKind.BOT
-        if (wasDefault) r.name = if (r.kind == PlayerKind.BOT) "$botName ${i + 1}" else "$playerName ${i + 1}"
+        // A bot's name does not carry over to a person, nor the other way round.
+        r.name = if (i == 0 && r.kind == PlayerKind.HUMAN) profileName.ifBlank { null } else null
+    }
+
+    /** "Bot 1", "Bot 2"… counting bots only; a person who typed no name is "Player n" by seat. */
+    fun defaultName(i: Int): String = when {
+        rows[i].kind == PlayerKind.BOT -> "$botName ${rows.take(i + 1).count { it.kind == PlayerKind.BOT }}"
+        i == 0 -> playerName
+        else -> "$playerName ${i + 1}"
     }
 
     /** Next colour; if another active seat already has it, the two swap so colours never collide. */
@@ -179,7 +193,7 @@ fun SetupScreen(
 
     fun start() {
         val specs = active.mapIndexed { i, r ->
-            PlayerSpec(r.name.ifBlank { "P${i + 1}" }, r.kind, if (r.kind == PlayerKind.BOT) r.tier else null, r.color,
+            PlayerSpec(r.name?.trim()?.ifBlank { null } ?: defaultName(i), r.kind, if (r.kind == PlayerKind.BOT) r.tier else null, r.color,
                 profileId = if (i == 0 && r.kind == PlayerKind.HUMAN) profileId else null)
         }
         if (type == GameType.SNAKES) {
@@ -191,7 +205,7 @@ fun SetupScreen(
                 Variant.RUSH -> RuleSet.rush(if (rushTimer) 10 else 0)
                 Variant.TEAM_UP -> RuleSet.teamUp()
             }
-            val rules = base.copy(fortressEnabled = fortress, tripleSixForfeit = tripleSix, playForAllPlacements = allPlacements)
+            val rules = base.copy(autoOpen = true, fortressEnabled = fortress, tripleSixForfeit = tripleSix, playForAllPlacements = allPlacements)
             onStart(SetupResult.Ludo(MatchConfig.create(board, rules, specs), undo && allHuman, variant == Variant.RUSH))
         }
     }
@@ -208,7 +222,7 @@ fun SetupScreen(
             )
         },
         bottomBar = {
-            Column(
+            if (!inRoom) Column(
                 Modifier.fillMaxWidth()
                     .background(Brush.verticalGradient(listOf(Color.Transparent, ui.backdropBottom.copy(alpha = 0.95f), ui.backdropBottom)))
                     .navigationBarsPadding().padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 10.dp),
@@ -231,6 +245,8 @@ fun SetupScreen(
             Modifier.fillMaxSize().padding(pad).verticalScroll(rememberScrollState()).padding(horizontal = 14.dp, vertical = 4.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            roomPanel(type)
+            if (inRoom) return@Column
             // --- Top compact controls -------------------------------------------------------------
             PaletteCard(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -274,7 +290,8 @@ fun SetupScreen(
             PaletteCard(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(vertical = 4.dp)) {
                     for (i in 0 until count) {
-                        RosterRow(rows[i], i, ludo = type == GameType.LUDO, onToggle = { toggleKind(i) }, onColor = { cycleColor(i) })
+                        RosterRow(rows[i], i, ludo = type == GameType.LUDO, defaultName = defaultName(i), onName = { rows[i].name = it; if (i == 0 && rows[i].kind == PlayerKind.HUMAN) onProfileName(it) },
+                            onToggle = { toggleKind(i) }, onColor = { cycleColor(i) })
                         if (i < count - 1) HorizontalDivider(Modifier.padding(horizontal = 12.dp), color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
                     }
                 }
@@ -350,7 +367,7 @@ private fun Variant.label(): String = when (this) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun RosterRow(row: PlayerRow, index: Int, ludo: Boolean, onToggle: () -> Unit, onColor: () -> Unit) {
+private fun RosterRow(row: PlayerRow, index: Int, ludo: Boolean, defaultName: String, onName: (String) -> Unit, onToggle: () -> Unit, onColor: () -> Unit) {
     val theme = LocalBoardTheme.current
     val cb = LocalColorblind.current
     val color = theme.tokenColor(row.color, cb)
@@ -365,13 +382,17 @@ private fun RosterRow(row: PlayerRow, index: Int, ludo: Boolean, onToggle: () ->
             )
             Spacer(Modifier.width(10.dp))
             BasicTextField(
-                value = row.name, onValueChange = { row.name = it.take(16) }, singleLine = true,
+                value = row.name.orEmpty(), onValueChange = { onName(it.take(20)) }, singleLine = true,
                 textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
                 cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                 modifier = Modifier.weight(1f).semantics { contentDescription = "$label name" },
                 decorationBox = { inner ->
                     Column {
-                        inner()
+                        Box {
+                            if (row.name.isNullOrEmpty()) Text(defaultName, style = MaterialTheme.typography.bodyLarge, maxLines = 1,
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = if (bot) 1f else 0.55f))
+                            inner()
+                        }
                         Box(Modifier.fillMaxWidth().padding(top = 4.dp).height(1.dp).background(MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)))
                     }
                 },
