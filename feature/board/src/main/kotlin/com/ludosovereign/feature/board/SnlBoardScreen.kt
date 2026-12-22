@@ -57,6 +57,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import com.ludosovereign.data.RoomSaveRepository
+import androidx.compose.ui.text.style.TextOverflow
 import com.ludosovereign.designsystem.BoardThemes
 import com.ludosovereign.designsystem.PaletteCard
 import com.ludosovereign.designsystem.backdropTopBarColors
@@ -77,23 +78,34 @@ import com.ludosovereign.session.Checkpoint
 import com.ludosovereign.session.HistoryRepository
 import com.ludosovereign.session.SaveRepository
 import com.ludosovereign.session.SessionSettings
+import com.ludosovereign.session.SnlMatch
 import com.ludosovereign.session.SnlSession
 import com.ludosovereign.sound.GameFeedback
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.launch
 
+/** An online room's Snakes & Ladders match; see [LudoLaunch.Online]. */
+class SnlOnline(val match: SnlMatch, val me: Int, val profileId: Long?)
+
 class SnlViewModel(
-    initial: SnlState,
+    initial: SnlState?,
     settings: SessionSettings,
     private val saves: RoomSaveRepository,
     history: HistoryRepository,
     private val feedback: GameFeedback,
+    online: SnlOnline? = null,
 ) : ViewModel() {
-    private val session = SnlSession(initial, FairDice(), settings,
+    private val session: SnlMatch = online?.match ?: SnlSession(requireNotNull(initial), FairDice(), settings,
         onCheckpoint = ::autoSave, onFinished = { history.record(it) })
     val ui = session.ui
 
     init {
         session.start(viewModelScope)
+        if (online != null && online.me >= 0) viewModelScope.launch {
+            val r = session.ui.mapNotNull { it.result }.first()
+            history.record(r.copy(profileIds = List(r.players.size) { if (it == online.me) online.profileId else null }))
+        }
         viewModelScope.launch {
             var seq = -1L
             var rolling = -1
@@ -114,14 +126,15 @@ class SnlViewModel(
     override fun onCleared() = session.stop()
 
     class Factory(
-        private val initial: SnlState,
+        private val initial: SnlState?,
         private val settings: SessionSettings,
         private val saves: RoomSaveRepository,
         private val history: HistoryRepository,
         private val feedback: GameFeedback,
+        private val online: SnlOnline? = null,
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
-        override fun <T : ViewModel> create(modelClass: Class<T>): T = SnlViewModel(initial, settings, saves, history, feedback) as T
+        override fun <T : ViewModel> create(modelClass: Class<T>): T = SnlViewModel(initial, settings, saves, history, feedback, online) as T
     }
 
     companion object {
@@ -131,7 +144,8 @@ class SnlViewModel(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SnlBoardScreen(vm: SnlViewModel, onExit: () -> Unit) {
+fun SnlBoardScreen(vm: SnlViewModel, onExit: () -> Unit, speaking: Set<Int> = emptySet(), online: Boolean = false) {
+    if (online) KeepScreenOn()
     val s by vm.ui.collectAsStateWithLifecycle()
     val theme = LocalBoardTheme.current
     val colorblind = LocalColorblind.current
@@ -159,10 +173,14 @@ fun SnlBoardScreen(vm: SnlViewModel, onExit: () -> Unit) {
             Spacer(Modifier.height(12.dp))
             PaletteCard(Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
                 Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                    Box(Modifier.size(14.dp).background(color, CircleShape).border(2.dp, color.darken(0.35f), CircleShape))
+                    Box(Modifier.size(14.dp).background(color, CircleShape).border(if (game.current in speaking) 3.dp else 2.dp, if (game.current in speaking) SPEAKING else color.darken(0.35f), CircleShape))
                     Column(Modifier.weight(1f)) {
-                        Text(current.name, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.ExtraBold)
-                        Text(if (current.kind == PlayerKind.BOT) stringResource(R.string.bot_thinking) else stringResource(R.string.tap_dice),
+                        Text(current.name, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.ExtraBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(when {
+                                current.kind == PlayerKind.BOT -> stringResource(R.string.bot_thinking)
+                                s.awaitingHuman || !online -> stringResource(R.string.tap_dice)
+                                else -> "…"
+                            },
                             color = ui.onCard.copy(alpha = 0.75f))
                     }
                     Box(
@@ -182,7 +200,7 @@ fun SnlBoardScreen(vm: SnlViewModel, onExit: () -> Unit) {
         AlertDialog(
             onDismissRequest = {},
             title = { Text(stringResource(R.string.winner, r.players[r.finishOrder.first()])) },
-            text = { Column { r.finishOrder.forEachIndexed { i, p -> Text("${i + 1}. ${r.players[p]}") } } },
+            text = { Column { r.finishOrder.forEachIndexed { i, p -> Text("${i + 1}. ${r.players[p]}", maxLines = 1, overflow = TextOverflow.Ellipsis) } } },
             confirmButton = { TextButton(onClick = onExit) { Text(stringResource(R.string.done)) } },
         )
     }
@@ -207,10 +225,10 @@ private fun SnlCanvas(game: SnlState, seq: Long, events: List<SnlEvent>, onStep:
     LaunchedEffect(seq) {
         for (e in events) when (e) {
             is SnlEvent.Moved -> for (c in (e.from + 1)..e.to) {
-                anims[e.player].animateTo(cellCenter(layout, c, 1f), tween(110, easing = LinearEasing)); onStep()
+                anims[e.player].animateTo(cellCenter(layout, c, 1f), tween(SnlSession.HOP_MS.toInt(), easing = LinearEasing)); onStep()
             }
-            is SnlEvent.LadderClimb -> anims[e.player].animateTo(cellCenter(layout, e.to, 1f), tween(650, easing = FastOutSlowInEasing))
-            is SnlEvent.SnakeSlide -> anims[e.player].animateTo(cellCenter(layout, e.to, 1f), tween(850, easing = FastOutSlowInEasing))
+            is SnlEvent.LadderClimb -> anims[e.player].animateTo(cellCenter(layout, e.to, 1f), tween(SnlSession.LADDER_MS.toInt(), easing = FastOutSlowInEasing))
+            is SnlEvent.SnakeSlide -> anims[e.player].animateTo(cellCenter(layout, e.to, 1f), tween(SnlSession.SNAKE_MS.toInt(), easing = FastOutSlowInEasing))
             else -> Unit
         }
         game.positions.forEachIndexed { i, p -> anims[i].snapTo(cellCenter(layout, p, 1f)) }

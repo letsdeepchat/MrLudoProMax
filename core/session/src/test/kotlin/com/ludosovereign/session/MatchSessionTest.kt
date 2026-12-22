@@ -4,6 +4,7 @@ import com.ludosovereign.ai.BotFactory
 import com.ludosovereign.engine.BoardTopology
 import com.ludosovereign.engine.BoardTopology.Companion.BASE
 import com.ludosovereign.engine.BotTier
+import com.ludosovereign.engine.GameAction
 import com.ludosovereign.engine.GameState
 import com.ludosovereign.engine.LudoEngine
 import com.ludosovereign.engine.MatchConfig
@@ -17,6 +18,7 @@ import com.ludosovereign.engine.StateCodec
 import com.ludosovereign.engine.snl.SnakesAndLaddersEngine
 import com.ludosovereign.engine.snl.SnlLayouts
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
@@ -198,7 +200,8 @@ class MatchSessionTest {
         assertTrue(0 in session.ui.value.autoPlayers)
         assertEquals(1, session.ui.value.game.current)
         assertTrue(session.ui.value.awaitingHuman)
-        assertEquals(1, session.log.actions.count { it is com.ludosovereign.engine.GameAction.MoveToken })
+        // The boosted Auto-Bot may pick a six or a cut and earn bonus moves, but it always moves at least once.
+        assertTrue(session.log.actions.count { it is com.ludosovereign.engine.GameAction.MoveToken } >= 1)
         // Back from the break: hand control back before your next turn.
         session.toggleAuto(0); advanceUntilIdle()
         assertFalse(0 in session.ui.value.autoPlayers)
@@ -209,6 +212,111 @@ class MatchSessionTest {
         session.toggleAuto(7)
         assertTrue(session.ui.value.autoPlayers.isEmpty())
         job.cancel()
+    }
+
+    // ---- 1.4.0 -----------------------------------------------------------------------------------
+
+    @Test fun autoBotIsSingleUsePerMatch() = runTest {
+        val cfg = MatchConfig.create(BoardTopology.CLASSIC_4, RuleSet.classic(), listOf(human, human.copy(name = "Friend")))
+        val tokens = IntArray(8) { BASE }.also { it[0] = 10; it[1] = 20; it[4] = 20 }
+        var last: Checkpoint? = null
+        val session = MatchSession(GameState(cfg, tokens, 0, Phase.AWAITING_ROLL), bots = emptyMap(),
+            dice = ScriptedDice(3, 2, 4, 1, 3, 2, 4, 1), aiDispatcher = StandardTestDispatcher(testScheduler),
+            onCheckpoint = { last = it })
+        val job = session.start(this)
+        runCurrent()
+        assertTrue(session.canEnableAuto(0))
+        session.toggleAuto(0); advanceUntilIdle()           // first (and only) use
+        assertTrue(0 in session.ui.value.autoPlayers)
+        assertTrue(session.ui.value.autoSpent.isEmpty(), "still on, so not shown as spent yet")
+        session.toggleAuto(0); advanceUntilIdle()           // manual control resumed
+        assertFalse(0 in session.ui.value.autoPlayers)
+        assertEquals(setOf(0), session.ui.value.autoSpent, "toggle is revoked for the rest of the match")
+        assertFalse(session.canEnableAuto(0))
+        session.toggleAuto(0); advanceUntilIdle()           // a second tap does nothing
+        assertFalse(0 in session.ui.value.autoPlayers)
+        assertTrue(session.canEnableAuto(1), "other players keep their own chance")
+        job.cancel()
+        // The spent chance survives save and resume.
+        val restored = MatchSession.restore(assertNotNull(last), { emptyMap() }, SeededDice(1), SessionSettings(), {}, {})
+        assertEquals(setOf(0), restored.ui.value.autoSpent)
+        assertFalse(restored.canEnableAuto(0))
+    }
+
+    @Test fun autoBotUsesCasualLogicButAlwaysTakesTheCut() {
+        val cfg = MatchConfig.create(BoardTopology.CLASSIC_4, RuleSet.classic(), listOf(human, human.copy(name = "Friend")))
+        // Token 0 at 15 cuts Friend's lone pawn on cell 18 with a 3; token 1 at 30 would only advance.
+        val tokens = IntArray(8) { BASE }.also { it[0] = 15; it[1] = 30; it[4] = 44 }
+        val s = GameState(cfg, tokens, 0, Phase.AWAITING_MOVE, dice = 3)
+        repeat(50) { seed -> assertEquals(0, com.ludosovereign.ai.AutoPilotBot(Random(seed)).chooseMove(s), "seed $seed passed up the cut") }
+        assertEquals(BotTier.CASUAL, com.ludosovereign.ai.AutoPilotBot().tier)
+    }
+
+    @Test fun stackedSixesAddUpInTheSession() = runTest {
+        val cfg = MatchConfig.create(BoardTopology.CLASSIC_4, RuleSet.classic(), listOf(human, human.copy(name = "Friend")))
+        // One pawn just out on its start square; the other three are already Home, so every roll auto-moves it.
+        val h = BoardTopology.CLASSIC_4.homeProgress
+        val tokens = IntArray(8) { BASE }.also { it[0] = 0; it[1] = h; it[2] = h; it[3] = h }
+        val seen = ArrayList<Int>()
+        val session = MatchSession(GameState(cfg, tokens, 0, Phase.AWAITING_ROLL), bots = emptyMap(),
+            dice = ScriptedDice(6, 6, 3), aiDispatcher = StandardTestDispatcher(testScheduler),
+            onCheckpoint = { c -> seen += StateCodec.decodeGame(c.stateJson).tokens[0] })
+        val job = session.start(this)
+        runCurrent()
+        repeat(3) { session.roll(); advanceUntilIdle() }    // only one pawn can move: each roll auto-moves
+        val g = session.ui.value.game
+        assertEquals(15, g.tokens[0], "6 + 6 + 3 from the start square")
+        assertEquals(listOf(0, 6, 6, 12, 12, 15), seen, "every stacked six adds six tiles, never resets or loops back")
+        val moves = session.log.actions.filterIsInstance<com.ludosovereign.engine.GameAction.MoveToken>()
+        assertEquals(3, moves.size)
+        assertEquals(1, g.current)
+        job.cancel()
+    }
+
+    @Test fun botHoldsTheRolledFaceBeforeMoving() = runTest {
+        val cfg = MatchConfig.create(BoardTopology.CLASSIC_4, RuleSet.classic(), listOf(bot(BotTier.CASUAL), human))
+        val tokens = IntArray(8) { BASE }.also { it[0] = 10; it[1] = 20; it[4] = 30 }
+        val session = MatchSession(GameState(cfg, tokens, 0, Phase.AWAITING_ROLL),
+            bots = mapOf(0 to BotFactory.create(BotTier.CASUAL, Random(1))), dice = ScriptedDice(4),
+            aiDispatcher = StandardTestDispatcher(testScheduler), clock = { testScheduler.currentTime })
+        val t = SessionSettings().timings
+        val job = session.start(this)
+        runCurrent()
+        // The bot waits a beat before it picks up the dice.
+        testScheduler.advanceTimeBy(t.botThinkMs - 10); runCurrent()
+        assertEquals(-1, session.ui.value.rollingPlayer)
+        testScheduler.advanceTimeBy(20); runCurrent()
+        assertEquals(0, session.ui.value.rollingPlayer, "now tumbling")
+        testScheduler.advanceTimeBy(t.rollMs); runCurrent()
+        val rolledAt = testScheduler.currentTime
+        assertEquals(Phase.AWAITING_MOVE, session.ui.value.game.phase)
+        assertEquals(4, session.ui.value.game.dice, "the rolled number is on screen")
+        // The face stays up for the mandatory post-roll reveal before any pawn moves.
+        testScheduler.advanceTimeBy(TurnPacing.DICE_REVEAL_MS - 30); runCurrent()
+        assertEquals(Phase.AWAITING_MOVE, session.ui.value.game.phase, "still showing the number at +${testScheduler.currentTime - rolledAt} ms")
+        advanceUntilIdle()
+        assertEquals(1, session.ui.value.game.current)
+        assertEquals(840L, TurnPacing.DICE_REVEAL_MS, "post-roll shortened by 30 %")
+        job.cancel()
+    }
+
+    @Test fun lastPawnHomeShowsAllFourTicksInTheSameUpdate() = runTest {
+        val cfg = MatchConfig.create(BoardTopology.CLASSIC_4, RuleSet.classic().copy(playForAllPlacements = true),
+            listOf(bot(BotTier.CASUAL), human, human.copy(name = "C")))
+        val h = BoardTopology.CLASSIC_4.homeProgress
+        val tokens = IntArray(12) { BASE }.also { it[0] = h; it[1] = h; it[2] = h; it[3] = h - 2; it[4] = 10; it[8] = 12 }
+        val updates = ArrayList<LudoUiState>()
+        val session = MatchSession(GameState(cfg, tokens, 0, Phase.AWAITING_ROLL),
+            bots = mapOf(0 to BotFactory.create(BotTier.CASUAL, Random(1))), dice = ScriptedDice(2, 3, 1),
+            aiDispatcher = StandardTestDispatcher(testScheduler))
+        val collector = launch { session.ui.collect { updates += it } }
+        val job = session.start(this)
+        advanceUntilIdle()
+        val landing = updates.first { u -> u.lastEvents.any { it is com.ludosovereign.engine.GameEvent.TokenReachedHome } }
+        assertEquals(4, landing.game.tokensHome(0), "all four pawns are Home in the very update that lands the last one")
+        assertTrue(landing.lastEvents.any { it is com.ludosovereign.engine.GameEvent.PlayerFinished && it.player == 0 })
+        assertEquals(listOf(0), landing.game.finishOrder.toList())
+        collector.cancel(); job.cancel()
     }
 
     @Test fun matchContinuesAfterFirstFinisherAndCanEndEarly() = runTest {
@@ -283,7 +391,153 @@ class MatchSessionTest {
     @Test fun progressionRanks() {
         assertEquals(Progression.Rank.PAWN, Progression.rankFor(0))
         assertEquals(Progression.Rank.KNIGHT, Progression.rankFor(1000))
-        assertEquals(Progression.Rank.PRO_MAX, Progression.rankFor(50_000))
+        assertEquals(Progression.Rank.ULTRA, Progression.rankFor(50_000))
         assertTrue(Progression.xpFor(PlayerMatchStats(captures = 2), 1, 4) > Progression.xpFor(PlayerMatchStats(), 4, 4))
+    }
+
+    // ---- 1.5.0: dice pacing, guaranteed sixes, boosted Auto-Bot ----------------------------------
+
+    @Test fun noPlayerWaitsMoreThanSixRollsInALiveMatch() = runTest {
+        val cfg = MatchConfig.create(BoardTopology.CLASSIC_4, RuleSet.classic().copy(autoOpen = true), List(4) { bot(BotTier.CASUAL) })
+        val bots = cfg.players.indices.associateWith { BotFactory.create(BotTier.CASUAL, Random(it), budgetMs = 3) }
+        val session = MatchSession(LudoEngine.newGame(cfg), bots = bots, dice = SeededDice(11),
+            settings = SessionSettings(guaranteedSixes = true), aiDispatcher = StandardTestDispatcher(testScheduler))
+        val job = session.start(this)
+        advanceUntilIdle(); job.cancel()
+        var g = LudoEngine.newGame(cfg)
+        val gap = IntArray(4)
+        var openings = 0
+        for (a in session.log.actions) {
+            if (a is GameAction.Roll) {
+                val p = g.current
+                gap[p]++
+                assertTrue(gap[p] <= 6, "player $p waited ${gap[p]} rolls")
+                if (a.value == 6) gap[p] = 0
+            } else if (LudoEngine.isAutoOpening(g)) {
+                openings++
+                assertEquals(BASE, g.tokens[(a as GameAction.MoveToken).tokenId], "a six always opens while the yard has pawns")
+            }
+            g = LudoEngine.reduce(g, a)
+        }
+        assertTrue(openings >= 16, "all four pawns of every bot came out automatically ($openings openings)")
+    }
+
+    /** All four pawns of a human leave the yard on sixes with nothing but dice taps, even with auto-move off. */
+    @Test fun humanOpensAllFourPawnsWithoutATokenTap() = runTest {
+        val cfg = MatchConfig.create(BoardTopology.CLASSIC_4, RuleSet.classic().copy(autoOpen = true, tripleSixForfeit = false),
+            listOf(human, human.copy(name = "Friend")))
+        val session = MatchSession(LudoEngine.newGame(cfg), bots = emptyMap(), dice = ScriptedDice(6, 6, 6, 6, 6),
+            settings = SessionSettings(autoMove = false, undoEnabled = true), aiDispatcher = StandardTestDispatcher(testScheduler))
+        val job = session.start(this)
+        runCurrent()
+        for (n in 1..4) {
+            session.roll(); advanceUntilIdle()
+            val s = session.ui.value
+            assertEquals(n, s.game.tokens.take(4).count { it == 0 }, "pawn $n is on the start square")
+            assertEquals(0, s.game.current, "the six still grants its bonus roll")
+            assertEquals(TurnPhase.WAITING_FOR_ROLL, s.turnPhase)
+            assertFalse(s.canUndo)
+        }
+        // Yard empty: a six is an ordinary move again and the human picks... here all four are stacked, so wait for the tap.
+        session.roll(); advanceUntilIdle()
+        assertEquals(TurnPhase.SELECTING_TOKEN, session.ui.value.turnPhase)
+        session.move(0); advanceUntilIdle()
+        assertEquals(6, session.ui.value.game.tokens[0])
+        job.cancel()
+    }
+
+    @Test fun openingTakesPriorityButOtherRollsStayManual() = runTest {
+        val cfg = MatchConfig.create(BoardTopology.CLASSIC_4, RuleSet.classic().copy(autoOpen = true), listOf(human, human.copy(name = "Friend")))
+        val tokens = IntArray(8) { BASE }.also { it[0] = 10; it[1] = 20 }
+        val session = MatchSession(GameState(cfg, tokens, 0, Phase.AWAITING_ROLL), bots = emptyMap(), dice = ScriptedDice(6, 3),
+            aiDispatcher = StandardTestDispatcher(testScheduler))
+        val job = session.start(this)
+        runCurrent()
+        session.roll(); advanceUntilIdle()
+        assertEquals(listOf(10, 20, 0, BASE), session.ui.value.game.tokens.take(4))
+        session.roll(); advanceUntilIdle()
+        assertEquals(TurnPhase.SELECTING_TOKEN, session.ui.value.turnPhase, "a 3 is still the player's choice")
+        assertEquals(3, session.ui.value.legalMoves.size)
+        job.cancel()
+    }
+
+    @Test fun everyTurnPauseIsThirtyPercentShorter() {
+        val t = SessionSettings().timings
+        assertEquals(0.70f, TurnPacing.TURN_PACE_MULTIPLIER)
+        assertEquals(listOf(840L, 98L, 126L, 84L, 224L, 294L, 245L),
+            listOf(TurnPacing.DICE_REVEAL_MS, t.settleMs, t.autoMovePauseMs, t.turnGapMs, t.botThinkMs, t.forfeitPauseMs, SessionSettings().turnPauseMs))
+        assertEquals(listOf(380L, 235L, 300L, 420L), listOf(t.rollMs, t.hopMs, t.exitMs, t.retreatMs), "animations keep their speed")
+    }
+
+    @Test fun humanRollHoldsTheFaceBeforeAnyMove() = runTest {
+        val cfg = MatchConfig.create(BoardTopology.CLASSIC_4, RuleSet.classic(), listOf(human, human.copy(name = "Friend")))
+        val tokens = IntArray(8) { BASE }.also { it[0] = 10; it[1] = 20 }
+        val session = MatchSession(GameState(cfg, tokens, 0, Phase.AWAITING_ROLL), bots = emptyMap(),
+            dice = ScriptedDice(3), aiDispatcher = StandardTestDispatcher(testScheduler))
+        val job = session.start(this)
+        runCurrent()
+        session.roll(); runCurrent()
+        testScheduler.advanceTimeBy(SessionSettings().timings.rollMs + 1); runCurrent()
+        assertEquals(3, session.ui.value.game.dice, "the face is on screen")
+        testScheduler.advanceTimeBy(TurnPacing.DICE_REVEAL_MS - 20); runCurrent()
+        assertEquals(TurnPhase.NEXT_TURN, session.ui.value.turnPhase, "no pawn may be picked during the post-roll hold")
+        testScheduler.advanceTimeBy(40); runCurrent()
+        assertEquals(TurnPhase.SELECTING_TOKEN, session.ui.value.turnPhase)
+        job.cancel()
+    }
+
+    @Test fun autoBotSwitchesOffAfterOneHundredSeconds() = runTest {
+        val cfg = MatchConfig.create(BoardTopology.CLASSIC_4, RuleSet.classic(), listOf(human, bot(BotTier.CASUAL)))
+        val tokens = IntArray(8) { BASE }.also { it[0] = 10; it[1] = 20; it[4] = 20 }
+        val session = MatchSession(GameState(cfg, tokens, 0, Phase.AWAITING_ROLL),
+            bots = mapOf(1 to BotFactory.create(BotTier.CASUAL, Random(1), budgetMs = 3)), dice = SeededDice(3),
+            aiDispatcher = StandardTestDispatcher(testScheduler), clock = { testScheduler.currentTime })
+        val job = session.start(this)
+        runCurrent()
+        session.toggleAuto(0); runCurrent()
+        assertEquals(MatchSession.AUTO_BOT_LIMIT_MS, session.ui.value.autoEndsAtMs.getValue(0) - testScheduler.currentTime)
+        testScheduler.advanceTimeBy(MatchSession.AUTO_BOT_LIMIT_MS - 5_000); runCurrent()
+        assertTrue(0 in session.ui.value.autoPlayers, "still playing before 100 s")
+        // Past the limit the Auto-Bot hands control back at the next decision and stays spent.
+        var waited = 0L
+        while (!session.ui.value.awaitingHuman && waited < 30_000) { testScheduler.advanceTimeBy(100); runCurrent(); waited += 100 }
+        assertFalse(0 in session.ui.value.autoPlayers)
+        assertTrue(session.ui.value.awaitingHuman)
+        assertEquals(setOf(0), session.ui.value.autoSpent)
+        assertFalse(session.canEnableAuto(0))
+        job.cancel()
+    }
+
+    @Test fun boostedAutoBotPicksTheCuttingFaceAgainstAnyOpponent() {
+        val cfg = MatchConfig.create(BoardTopology.CLASSIC_4, RuleSet.classic(), listOf(human, bot(BotTier.CASUAL)))
+        // Token 0 on cell 15; the bot's lone pawn sits 4 ahead on cell 19 (seat 2 progress 45 = cell 19).
+        val tokens = IntArray(8) { BASE }.also { it[0] = 15; it[4] = 45 }
+        val s = GameState(cfg, tokens, 0, Phase.AWAITING_ROLL)
+        repeat(20) { seed ->
+            assertEquals(4, com.ludosovereign.ai.UnbeatableEngine(random = Random(seed), boosted = true).chooseDice(s))
+        }
+        // Without the boost the Unbeatable bot only aims at humans, so this bot victim is not targeted on purpose.
+        assertTrue((0 until 20).map { com.ludosovereign.ai.UnbeatableEngine(random = Random(it)).chooseDice(s) }.toSet().size > 1)
+    }
+
+    // ---- 1.6.0 -----------------------------------------------------------------------------------
+
+    @Test fun openingRollWithNoMoveStillHoldsTheFace() = runTest {
+        // Opening phase: every pawn in the yard and a non-six, so there is nothing to move.
+        val cfg = MatchConfig.create(BoardTopology.CLASSIC_4, RuleSet.classic(), listOf(human, human.copy(name = "Friend")))
+        val session = MatchSession(LudoEngine.newGame(cfg), bots = emptyMap(), dice = ScriptedDice(3),
+            aiDispatcher = StandardTestDispatcher(testScheduler))
+        val job = session.start(this)
+        runCurrent()
+        session.roll(); runCurrent()
+        testScheduler.advanceTimeBy(SessionSettings().timings.rollMs + 1); runCurrent()
+        assertEquals(1, session.ui.value.game.current, "the turn has passed in the engine")
+        testScheduler.advanceTimeBy(TurnPacing.DICE_REVEAL_MS - 20); runCurrent()
+        assertFalse(session.ui.value.awaitingHuman, "Friend is not asked to roll while the 3 is still on show")
+        assertEquals(0, session.ui.value.turnPlayer, "the board still shows the roller's pod and number")
+        advanceUntilIdle()
+        assertTrue(session.ui.value.awaitingHuman)
+        assertEquals(1, session.ui.value.turnPlayer)
+        job.cancel()
     }
 }

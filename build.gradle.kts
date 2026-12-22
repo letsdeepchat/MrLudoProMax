@@ -5,7 +5,12 @@ buildscript {
         System.getenv("ANDROID_SDK_ROOT") != null ||
         rootProject.file("local.properties").let { it.exists() && it.readText().contains("sdk.dir") }
     if (androidSdkAvailable) {
-        repositories { google(); mavenCentral() }
+        repositories {
+            google()
+            // Google's official Maven Central mirror first: Central rate-limits shared egress IPs.
+            maven("https://maven-central.storage-download.googleapis.com/maven2/")
+            mavenCentral()
+        }
         dependencies { classpath("com.android.tools.build:gradle:8.7.3") }
     }
 }

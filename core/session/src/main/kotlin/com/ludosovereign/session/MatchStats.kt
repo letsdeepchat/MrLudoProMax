@@ -3,6 +3,7 @@ package com.ludosovereign.session
 import com.ludosovereign.engine.GameEvent
 import com.ludosovereign.engine.GameState
 import com.ludosovereign.engine.MatchConfig
+import com.ludosovereign.engine.SixWindowState
 import kotlinx.serialization.Serializable
 
 /** Per-player counters for one match, folded from [GameEvent]s. */
@@ -25,13 +26,19 @@ data class PlayerMatchStats(
     val decisions: Int = 0,
     /** Sum over [decisions] of how close the chosen move was to the engine's top move (0..1 each). */
     val accuracySum: Double = 0.0,
+    /** The player handed a turn to the Auto-Bot this match; it is single-use, so the toggle is now spent. */
+    val autoBotUsed: Boolean = false,
 ) {
     /** Accuracy in percent, or null when the player never had a real choice. */
     val accuracyPercent: Int? get() = if (decisions == 0) null else Math.round(accuracySum * 100.0 / decisions).toInt()
 }
 
 @Serializable
-data class MatchStats(val players: List<PlayerMatchStats>) {
+data class MatchStats(
+    val players: List<PlayerMatchStats>,
+    /** Rolls since each player's last six; saved with the stats so it survives save and resume. */
+    val sixWindow: SixWindowState = SixWindowState(),
+) {
     companion object {
         fun empty(config: MatchConfig) = MatchStats(List(config.playerCount) { PlayerMatchStats() })
     }
@@ -47,8 +54,11 @@ data class MatchStats(val players: List<PlayerMatchStats>) {
             it.copy(decisions = it.decisions + 1, accuracySum = it.accuracySum + accuracy.coerceIn(0.0, 1.0),
                 missedCuts = it.missedCuts + if (missedCut) 1 else 0)
         }
-        return MatchStats(p)
+        return copy(players = p)
     }
+
+    fun markAutoBotUsed(player: Int): MatchStats =
+        copy(players = players.mapIndexed { i, p -> if (i == player) p.copy(autoBotUsed = true) else p })
 
     fun fold(before: GameState, events: List<GameEvent>): MatchStats {
         val p = players.toMutableList()
@@ -74,7 +84,7 @@ data class MatchStats(val players: List<PlayerMatchStats>) {
             is GameEvent.TokenReachedHome -> upd(before.ownerOf(e.tokenId)) { it.copy(tokensHome = it.tokensHome + 1) }
             else -> Unit
         }
-        return MatchStats(p)
+        return copy(players = p)
     }
 }
 
@@ -82,7 +92,7 @@ data class MatchStats(val players: List<PlayerMatchStats>) {
 object Progression {
     enum class Rank(val minXp: Int, val title: String) {
         PAWN(0, "Pawn"), SQUIRE(300, "Squire"), KNIGHT(900, "Knight"), BARON(2000, "Baron"), DUKE(4000, "Duke"),
-        MONARCH(7500, "Monarch"), PRO_MAX(12000, "Pro-Max");
+        MONARCH(7500, "Monarch"), ULTRA(12000, "Ultra");
     }
 
     fun xpFor(stats: PlayerMatchStats, place: Int, playerCount: Int): Int {

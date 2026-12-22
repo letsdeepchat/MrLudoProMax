@@ -41,6 +41,12 @@ data class RuleSet(
     val turnTimerSeconds: Int = 0,
     /** false: match ends at the first finisher. true: keep playing until every placement is decided. */
     val playForAllPlacements: Boolean = false,
+    /**
+     * A roll that can bring a yard token out always does so, for humans and bots: it is the only
+     * legal move until the yard is empty. Off by default so matches saved before the rule existed
+     * keep the rules (and move log) they started with; the setup screen and online rooms turn it on.
+     */
+    val autoOpen: Boolean = false,
 ) {
     init {
         require(tokensPerPlayer in 1..4)

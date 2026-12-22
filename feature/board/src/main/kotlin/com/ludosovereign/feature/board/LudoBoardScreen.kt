@@ -1,5 +1,6 @@
 package com.ludosovereign.feature.board
 
+import com.ludosovereign.designsystem.BoardThemes
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloatAsState
@@ -105,7 +106,12 @@ fun LudoBoardScreen(
     onExit: () -> Unit,
     onAudio: () -> Unit = {},
     onSettings: () -> Unit = {},
+    /** An online match: it cannot be paused, saved or undone, and has no boosted Auto-Bot. */
+    online: Boolean = false,
+    /** Player indices talking on the room's call right now. */
+    speaking: Set<Int> = emptySet(),
 ) {
+    if (online) KeepScreenOn()
     val s by vm.ui.collectAsStateWithLifecycle()
     val game = s.game
     val theme = LocalBoardTheme.current
@@ -113,7 +119,7 @@ fun LudoBoardScreen(
     var menu by rememberSaveable { mutableStateOf(false) }
     var savedToast by remember { mutableStateOf<Int?>(null) }
     val selectable = if (s.awaitingHuman && s.turnPhase == TurnPhase.SELECTING_TOKEN) s.legalMoves.toSet() else emptySet()
-    val activeSeat = if (s.turnPhase == TurnPhase.GAME_OVER) -1 else game.seatOf(game.current)
+    val activeSeat = if (s.turnPhase == TurnPhase.GAME_OVER) -1 else game.seatOf(s.turnPlayer)
 
     // Seats split into the pods above and below the board, ordered left to right.
     val (topSeats, bottomSeats) = remember(game.topology) {
@@ -126,7 +132,7 @@ fun LudoBoardScreen(
         Column(Modifier.fillMaxSize().systemBarsPadding()) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 IconButton(
-                    onClick = { menu = true; vm.setPaused(true) },
+                    onClick = { menu = true; if (!online) vm.setPaused(true) },
                     modifier = Modifier.background(ui.pill, CircleShape).border(2.dp, ui.pillBorder, CircleShape),
                 ) { Icon(Icons.Filled.Menu, stringResource(R.string.menu), tint = ui.onPill) }
                 Spacer(Modifier.weight(1f))
@@ -138,29 +144,32 @@ fun LudoBoardScreen(
             }
             TimerBar(s.turnDeadlineAtMs, game.rules.turnTimerSeconds)
             Spacer(Modifier.weight(1f))
-            PodRow(topSeats, s, view, top = true, onRoll = vm::roll)
+            PodRow(topSeats, s, view, top = true, onRoll = vm::roll, speaking = speaking)
             BoardCanvas(
                 game = game, events = s.lastEvents, eventSeq = s.eventSeq, selectable = selectable,
                 activeSeat = activeSeat, timings = s.timings, onTokenTap = vm::tapToken, onHop = vm::step,
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 6.dp),
                 autoPlayers = s.autoPlayers,
-                onAutoToggle = if (s.turnPhase == TurnPhase.GAME_OVER) null else vm::toggleAuto,
+                onAutoToggle = if (online || s.turnPhase == TurnPhase.GAME_OVER) null else vm::toggleAuto,
+                autoSpent = s.autoSpent,
             )
-            PodRow(bottomSeats, s, view, top = false, onRoll = vm::roll)
+            PodRow(bottomSeats, s, view, top = false, onRoll = vm::roll, speaking = speaking)
             Spacer(Modifier.height(10.dp))
             Text(
                 hint(s),
                 style = MaterialTheme.typography.bodyMedium,
                 color = ui.onBackdrop.copy(alpha = 0.9f),
                 fontWeight = FontWeight.Medium,
-                modifier = Modifier.align(Alignment.CenterHorizontally),
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.align(Alignment.CenterHorizontally).padding(horizontal = 16.dp),
             )
             Spacer(Modifier.weight(1f))
         }
 
         if (menu) PauseMenu(
+            online = online,
             undo = undoAllowed && s.canUndo,
-            canEndEarly = game.finishOrder.isNotEmpty() && s.result == null,
+            canEndEarly = !online && game.finishOrder.isNotEmpty() && s.result == null,
             onEndEarly = { menu = false; vm.endNow() },
             onResume = { menu = false; vm.setPaused(false) },
             onSave = { slot -> vm.saveToSlot(slot); savedToast = slot },
@@ -182,25 +191,25 @@ fun LudoBoardScreen(
 
 @Composable
 private fun hint(s: LudoUiState): String {
-    val p = s.game.config.players[s.game.current]
+    val p = s.game.config.players[s.turnPlayer]
     return when {
         s.turnPhase == TurnPhase.GAME_OVER -> stringResource(R.string.game_over)
         s.paused -> stringResource(R.string.paused)
         p.kind == PlayerKind.BOT -> "${p.name} · ${stringResource(R.string.bot_thinking)}"
-        s.turnPhase == TurnPhase.WAITING_FOR_ROLL -> "${p.name} · ${stringResource(R.string.tap_dice)}"
-        s.turnPhase == TurnPhase.SELECTING_TOKEN -> "${p.name} · ${stringResource(R.string.pick_token)}"
+        s.awaitingHuman && s.turnPhase == TurnPhase.WAITING_FOR_ROLL -> "${p.name} · ${stringResource(R.string.tap_dice)}"
+        s.awaitingHuman && s.turnPhase == TurnPhase.SELECTING_TOKEN -> "${p.name} · ${stringResource(R.string.pick_token)}"
         else -> p.name
     }
 }
 
 @Composable
-private fun PodRow(seats: List<Int>, s: LudoUiState, view: BoardView, top: Boolean, onRoll: () -> Unit) {
+private fun PodRow(seats: List<Int>, s: LudoUiState, view: BoardView, top: Boolean, onRoll: () -> Unit, speaking: Set<Int>) {
     // Pods are pinned to physical yards on the canvas, so their order never flips in RTL locales.
-    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) { PodRowLtr(seats, s, view, top, onRoll) }
+    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) { PodRowLtr(seats, s, view, top, onRoll, speaking) }
 }
 
 @Composable
-private fun PodRowLtr(seats: List<Int>, s: LudoUiState, view: BoardView, top: Boolean, onRoll: () -> Unit) {
+private fun PodRowLtr(seats: List<Int>, s: LudoUiState, view: BoardView, top: Boolean, onRoll: () -> Unit, speaking: Set<Int>) {
     val game = s.game
     // The row always reserves the height of a fully expanded pod, so pods grow and shrink inside
     // it and the board below/above never moves when the turn changes.
@@ -212,12 +221,12 @@ private fun PodRowLtr(seats: List<Int>, s: LudoUiState, view: BoardView, top: Bo
     ) {
         seats.forEach { seat ->
             val player = game.config.seats.indexOf(seat)
-            val active = player >= 0 && player == game.current && s.turnPhase != TurnPhase.GAME_OVER
+            val active = player >= 0 && player == s.turnPlayer && s.turnPhase != TurnPhase.GAME_OVER
             // Turn-driven sizing: the active pod grows to one uniform size, the others rest compact.
             val grow by animateFloatAsState(if (active) 1f else 0f, tween(200, easing = FastOutSlowInEasing), label = "podGrow")
             val mirrored = seats.size > 1 && view.yard(seat).x > 0.5f
             CornerPod(
-                seat, s, mirrored, hex = seats.size > 2, grow = grow, onRoll = onRoll,
+                seat, s, mirrored, hex = seats.size > 2, grow = grow, onRoll = onRoll, speaking = player in speaking,
                 modifier = Modifier.weight(1f + (if (seats.size > 2) 0.5f else 0.45f) * grow),
             )
         }
@@ -230,15 +239,15 @@ private fun PodRowLtr(seats: List<Int>, s: LudoUiState, view: BoardView, top: Bo
  * (0 = resting, 1 = active) drives every size so all seats expand to exactly the same active size.
  */
 @Composable
-private fun CornerPod(seat: Int, s: LudoUiState, mirrored: Boolean, hex: Boolean, grow: Float, onRoll: () -> Unit, modifier: Modifier) {
+private fun CornerPod(seat: Int, s: LudoUiState, mirrored: Boolean, hex: Boolean, grow: Float, onRoll: () -> Unit, speaking: Boolean, modifier: Modifier) {
     val game = s.game
     val theme = LocalBoardTheme.current
     val cb = LocalColorblind.current
     val player = game.config.seats.indexOf(seat)
     val used = player >= 0
-    val active = used && player == game.current && s.turnPhase != TurnPhase.GAME_OVER
+    val active = used && player == s.turnPlayer && s.turnPhase != TurnPhase.GAME_OVER
     val idle = remember(game.config) { idleSeatColors(game) }
-    val color = if (used) theme.tokenColor(game.config.players[player].colorIndex, cb) else theme.tokenColor(idle[seat] ?: seat, cb)
+    val color = if (used) theme.tokenColor(game.config.players[player].colorIndex, cb) else theme.tokenColor(idle[seat] ?: BoardThemes.seatColorIndex(seat), cb)
     val inf = rememberInfiniteTransition(label = "pod")
     val glow by inf.animateFloat(0.35f, 1f, infiniteRepeatable(tween(650), RepeatMode.Reverse), label = "glow")
     val bounce by inf.animateFloat(0f, 1f, infiniteRepeatable(tween(420), RepeatMode.Reverse), label = "bounce")
@@ -248,7 +257,7 @@ private fun CornerPod(seat: Int, s: LudoUiState, mirrored: Boolean, hex: Boolean
     val rolling = active && s.rollingPlayer == player
     val dice = s.lastEvents.filterIsInstance<GameEvent.DiceRolled>().lastOrNull()?.value ?: game.dice.takeIf { it > 0 } ?: 6
     val place = if (used) game.finishOrder.indexOf(player) + 1 else 0
-    val auto = used && player in s.autoPlayers
+    val auto = used && (player in s.autoPlayers || player in s.awayPlayers)
 
     val diceBox: @Composable () -> Unit = {
         Box(
@@ -285,8 +294,8 @@ private fun CornerPod(seat: Int, s: LudoUiState, mirrored: Boolean, hex: Boolean
     }
     val badge: @Composable () -> Unit = {
         val d = if (hex) lerpDp(24.dp, 28.dp, grow) else lerpDp(26.dp, 34.dp, grow)
-        Box(Modifier.size(d)) {
-            Canvas(Modifier.fillMaxSize().background(Color.White.copy(alpha = 0.92f), CircleShape).border(2.dp, color, CircleShape)) {
+        Box(Modifier.size(d).drawBehind { if (speaking) drawCircle(SPEAKING.copy(alpha = 0.25f + 0.35f * glow), size.minDimension * 0.62f) }) {
+            Canvas(Modifier.fillMaxSize().background(Color.White.copy(alpha = 0.92f), CircleShape).border(if (speaking) 3.dp else 2.dp, if (speaking) SPEAKING else color, CircleShape)) {
                 drawPin(Offset(size.width / 2, size.height * 0.84f), size.minDimension * 0.22f, color)
             }
             if (used && (game.config.players[player].kind == PlayerKind.BOT || auto)) {
@@ -310,24 +319,25 @@ private fun CornerPod(seat: Int, s: LudoUiState, mirrored: Boolean, hex: Boolean
                 fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
                 color = theme.ui.onBackdrop, maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
-            if (used && place > 0) {
-                RankChip(place, small = grow < 0.5f)
-            } else if (used) {
+            if (used) {
+                // Home pips come straight from the state the board is drawing, so the last pawn's
+                // landing fills every pip at once; a finished player keeps the full row under its rank.
                 val home = game.tokensHome(player)
                 val goal = game.rules.tokensToWin
                 val dot = lerpDp(6.dp, 8.dp, grow)
+                if (place > 0) RankChip(place, small = grow < 0.5f)
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                     for (i in 0 until goal) Box(
                         Modifier.size(dot).background(if (i < home) color else theme.ui.onBackdrop.copy(alpha = 0.22f), CircleShape)
                             .border(1.dp, if (i < home) Color.White else Color.Transparent, CircleShape),
                     )
                     // The compact resting pod keeps just the dots; the active pod adds the X/4 count.
-                    if (grow > 0.5f) {
+                    if (grow > 0.5f && place == 0) {
                         Spacer(Modifier.width(1.dp))
                         Text("$home/$goal", style = MaterialTheme.typography.labelSmall, color = theme.ui.onBackdrop.copy(alpha = 0.85f), maxLines = 1)
                     }
                 }
-                if (auto) Text("AUTO", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Black, color = theme.accent, maxLines = 1)
+                if (auto && place == 0) Text("AUTO", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Black, color = theme.accent, maxLines = 1)
             }
         }
     }
@@ -364,6 +374,19 @@ private fun CornerPod(seat: Int, s: LudoUiState, mirrored: Boolean, hex: Boolean
     }
 }
 
+/** Ring and glow around the badge of whoever is talking on the room call. */
+internal val SPEAKING = Color(0xFF2ECC71)
+
+/** Watching friends play means long stretches without touching the screen. */
+@Composable
+internal fun KeepScreenOn() {
+    val view = androidx.compose.ui.platform.LocalView.current
+    androidx.compose.runtime.DisposableEffect(view) {
+        view.keepScreenOn = true
+        onDispose { view.keepScreenOn = false }
+    }
+}
+
 private fun lerpDp(a: Dp, b: Dp, t: Float): Dp = a + (b - a) * t
 
 /** Podium title chip: Ultra (gold), Pro (silver), Max (bronze), Aspirant (blue). */
@@ -396,6 +419,7 @@ internal fun ordinal(n: Int): String = n.toString() + when {
 
 @Composable
 private fun PauseMenu(
+    online: Boolean,
     undo: Boolean,
     canEndEarly: Boolean,
     onEndEarly: () -> Unit,
@@ -418,10 +442,10 @@ private fun PauseMenu(
             modifier = Modifier.padding(24.dp).fillMaxWidth().clickable(enabled = false) {},
         ) {
             Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(stringResource(R.string.paused), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                Text(stringResource(if (online) R.string.menu else R.string.paused), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
                 CtaButton(stringResource(R.string.resume), onResume, Modifier.fillMaxWidth(), icon = Icons.Filled.PlayArrow)
-                Text(stringResource(R.string.save_game), style = MaterialTheme.typography.labelLarge)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (!online) Text(stringResource(R.string.save_game), style = MaterialTheme.typography.labelLarge)
+                if (!online) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     for (slot in 1..3) OutlinedButton(
                         onClick = { onSave(slot) }, modifier = Modifier.weight(1f)
                             .semantics { contentDescription = "Save to slot $slot" },
