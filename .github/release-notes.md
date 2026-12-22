@@ -10,7 +10,7 @@ What's new in 1.7.0:
 - **Fairer dice in Ludo:** every roll is random, and nobody waits more than 6 rolls for a 6
 - **Names on the board:** your own name, your friends' names, and "Bot 1", "Bot 2" for bots
 
-Rooms need a server address and internet. Offline games still never use the network.
+Rooms need internet. Offline games still never use the network.
 
 Earlier, in 1.6.0:
 - **New name: Ludo Ultra.** "Pro-Max" is gone from the app name, home and board titles in every language; the top XP rank and its achievement are now called **Ultra**

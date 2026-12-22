@@ -36,7 +36,7 @@ jobs:
         working-directory: server
         run: npm ci && npm test
 
-      # Set these under Settings > Secrets and variables > Actions; without them the app asks for a server address.
+      # Set these under Settings > Secrets and variables > Actions; without them the defaults in app/build.gradle.kts apply.
       - name: Test and build release APK
         env:
           LUDO_ROOM_SERVER_URL: ${{ vars.LUDO_ROOM_SERVER_URL }}

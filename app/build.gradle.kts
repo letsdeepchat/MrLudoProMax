@@ -24,7 +24,7 @@ android {
         applicationId = setting("LUDO_APPLICATION_ID", "com.ludoultra")
         minSdk = 26
         targetSdk = 36
-        versionCode = 8
+        versionCode = 9
         versionName = "1.7.0"
         // Ship only the languages we translate (also trims library strings and the generated locale list).
         resourceConfigurations += listOf("en", "hi", "ta", "te", "kn", "mr", "gu", "bn", "ml", "es", "ar", "fr")
@@ -33,7 +33,7 @@ android {
     // Online-room endpoints: gradle.properties, -P flags or environment variables. See README "Online rooms".
     defaultConfig {
         fun quoted(name: String, fallback: String = "") = "\"" + setting(name, fallback).replace("\\", "\\\\").replace("\"", "\\\"") + "\""
-        buildConfigField("String", "ROOM_SERVER_URL", quoted("LUDO_ROOM_SERVER_URL"))
+        buildConfigField("String", "ROOM_SERVER_URL", quoted("LUDO_ROOM_SERVER_URL", "wss://mrludopromax.onrender.com"))
         buildConfigField("String", "STUN_URLS", quoted("LUDO_STUN_URLS", "stun:stun.l.google.com:19302"))
         buildConfigField("String", "TURN_URLS", quoted("LUDO_TURN_URLS"))
         buildConfigField("String", "TURN_USERNAME", quoted("LUDO_TURN_USERNAME"))

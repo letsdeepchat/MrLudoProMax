@@ -36,13 +36,13 @@ Android modules are included automatically when `ANDROID_HOME` or `local.propert
 
 ## Online rooms
 
-Rooms need a relay server that you host: see [server/README.md](server/README.md). The app takes these
+The relay runs on Render, from the `server/` folder: see [server/README.md](server/README.md). The app takes these
 settings from Gradle properties (`-PNAME=value` or `gradle.properties`) or environment variables; CI reads
 them from the repository's Actions variables, and the TURN login from Actions secrets.
 
 | Setting | Example | Needed |
 |---|---|---|
-| `LUDO_ROOM_SERVER_URL` | `wss://your-relay.onrender.com` | Yes, or players type it in the app |
+| `LUDO_ROOM_SERVER_URL` | `wss://mrludopromax.onrender.com` (default) | Only to use another server |
 | `LUDO_STUN_URLS` | `stun:stun.l.google.com:19302` (default) | No |
 | `LUDO_TURN_URLS` | `turn:turn.example.com:3478,turns:turn.example.com:5349` | For voice on many mobile networks |
 | `LUDO_TURN_USERNAME`, `LUDO_TURN_PASSWORD` | fixed login from your TURN provider | With TURN |
