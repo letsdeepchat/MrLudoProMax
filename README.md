@@ -25,7 +25,7 @@ mode and theme unlocked. Offline games never use the network; it is used only af
 ```
 
 Android modules are included automatically when `ANDROID_HOME` or `local.properties` `sdk.dir` is present
-(needs `platforms;android-35` and `build-tools;35.0.0`).
+(needs `platforms;android-35`, `platforms;android-36` and `build-tools;35.0.0`).
 
 ```bash
 ./gradlew :app:assembleRelease        # R8-minified APK (~12 MB, mostly WebRTC), debug-signed so it installs for testing
@@ -54,7 +54,16 @@ directly. Debug builds also accept `ws://` for a relay on your own network.
 Each theme carries a `UiPalette` (backdrop gradient, cards, pills, call-to-action) separate from its
 board colours; `ThemeContrastTest` fails the build if any theme's menu text or buttons lose contrast.
 
-The release build is debug-signed; swap in a real keystore in `app/build.gradle.kts` before publishing.
+By default the release build is debug-signed and uses the ID `com.ludoultra`, for testing. For Google Play,
+build a bundle with your own upload key, which stays outside this public repository:
+
+```bash
+export LUDO_APPLICATION_ID=com.ultraludo.game
+export LUDO_KEYSTORE=/path/to/ludo-ultra-upload.p12 LUDO_KEYSTORE_PASSWORD=...   # alias: upload
+./gradlew :app:bundleRelease        # app/build/outputs/bundle/release/app-release.aab
+```
+
+Raise `versionCode` in `app/build.gradle.kts` for every upload.
 
 CI (`.github/workflows/android.yml`) runs every test and builds the APK on pull requests and `main`.
 Every push to `main` (a merged PR) publishes the APK as the GitHub Release `v<versionName>` (notes in `.github/release-notes.md`).
