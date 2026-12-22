@@ -1,8 +1,18 @@
-Ludo Ultra (formerly Ludo Ultra Pro-Max and Ludo Sovereign): 100% offline Ludo + Snakes & Ladders. No ads, no purchases, no INTERNET permission.
+Ludo Ultra (formerly Ludo Ultra Pro-Max and Ludo Sovereign): Ludo + Snakes & Ladders, offline or online with friends. No ads, no purchases.
 
 **Install:** download the APK below on your Android phone (Android 8.0+), open it, and allow "install unknown apps" for your browser or file manager when asked. If an earlier build is installed and the install fails, uninstall it first (test builds are signed with different debug keys).
 
-What's new in 1.6.0:
+What's new in 1.7.0:
+- **Rooms with voice:** in the Ludo or Snakes & Ladders setup screen, enter a code such as "friends" to join, or create a room and share it. Up to 10 people talk on one call, with mute, speaker or earpiece, and a glow around whoever is speaking. Up to 4 play Ludo on the classic board or 6 on Hex 6 and Snakes & Ladders; everyone else watches
+- **Roll for color:** each player rolls for a colour nobody else has, then the host starts the match
+- **Faster turns:** every pause between turns is 30% shorter; pawn and dice animations are as smooth as before
+- **Automatic openings:** a 6 brings your next pawn out of the yard by itself, and you still get the bonus roll
+- **Fairer dice in Ludo:** every roll is random, and nobody waits more than 6 rolls for a 6
+- **Names on the board:** your own name, your friends' names, and "Bot 1", "Bot 2" for bots
+
+Rooms need internet. Offline games still never use the network.
+
+Earlier, in 1.6.0:
 - **New name: Ludo Ultra.** "Pro-Max" is gone from the app name, home and board titles in every language; the top XP rank and its achievement are now called **Ultra**
 - **New package id `com.ludoultra`:** Android treats this as a new app, so uninstall the old Ludo Ultra Pro-Max first (saved games and stats from the old app don't carry over)
 - **1.2-second dice hold** after every roll for every player, including opening rolls that can't move a pawn, before anything else happens

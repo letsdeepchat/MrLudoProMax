@@ -3,17 +3,27 @@ package com.ludosovereign.app
 import android.content.Context
 import android.content.res.Configuration
 import android.os.Bundle
+import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.compose.NavHost
@@ -28,14 +38,21 @@ import com.ludosovereign.feature.board.LudoBoardScreen
 import com.ludosovereign.feature.board.LudoBoardViewModel
 import com.ludosovereign.feature.board.LudoLaunch
 import com.ludosovereign.feature.board.SnlBoardScreen
+import com.ludosovereign.feature.board.SnlOnline
 import com.ludosovereign.feature.board.SnlViewModel
 import com.ludosovereign.feature.home.HomeScreen
 import com.ludosovereign.feature.home.SettingsScreen
+import com.ludosovereign.feature.room.RoomBar
+import com.ludosovereign.feature.room.RoomPanel
+import com.ludosovereign.feature.room.RoomViewModel
+import com.ludosovereign.feature.room.speakingMembers
 import com.ludosovereign.feature.setup.GameType
 import com.ludosovereign.feature.setup.SetupResult
 import com.ludosovereign.feature.setup.SetupScreen
 import com.ludosovereign.feature.stats.ReplayScreen
 import com.ludosovereign.feature.stats.StatsScreen
+import com.ludosovereign.room.RoomGame
+import com.ludosovereign.room.RoomPhase
 import com.ludosovereign.session.GameKind
 import com.ludosovereign.session.MatchResult
 import com.ludosovereign.session.Progression
@@ -92,12 +109,45 @@ class MainActivity : ComponentActivity() {
         var undoForMatch by remember { mutableStateOf(false) }
         var fastForMatch by remember { mutableStateOf(false) }
 
-        NavHost(nav, startDestination = "home") {
+        val roomVm: RoomViewModel = viewModel(factory = RoomViewModel.Factory(c.roomPrefs, c.roomServer, c.roomTransports, c.voiceCall,
+            onUnexpected = { Log.e("LudoRoom", "unexpected room failure", it) }))
+        val room by roomVm.state.collectAsStateWithLifecycle()
+        val roomFrame by roomVm.room.frame.collectAsStateWithLifecycle()
+        val voice by roomVm.voiceState.collectAsStateWithLifecycle()
+        val roomSettings by roomVm.settings.collectAsStateWithLifecycle()
+        // The typed username, else a profile the player renamed; the stock "Player" is not a name.
+        val username = roomSettings.displayName.ifBlank { activeProfile?.name?.takeIf { it != defaultName }.orEmpty() }
+        LaunchedEffect(username) { if (username.isNotBlank() && roomSettings.displayName.isBlank()) roomVm.setName(username) }
+        LaunchedEffect(settings.animationSpeed) { roomVm.room.hostSpeed = settings.animationSpeed }
+        // Out of the app means out of earshot: microphone, playback and audio focus all stop.
+        LifecycleStartEffect(roomVm) { roomVm.setForeground(true); onStopOrDispose { roomVm.setForeground(false) } }
+
+        // Every phone in the room moves to the board when a match starts and back when the host ends it.
+        val onlineMatch = roomFrame?.matchId?.takeIf { room.lobby.phase == RoomPhase.PLAYING && it == room.lobby.matchId }
+        fun openBoard() {
+            val route = if (room.lobby.game == RoomGame.LUDO) "room/ludo" else "room/snl"
+            nav.navigate("$route/$onlineMatch") { popUpTo("home"); launchSingleTop = true }
+        }
+        fun backToRoom() {
+            if (nav.currentDestination?.route?.startsWith("room/") != true) return
+            nav.navigate("setup/" + if (room.lobby.game == RoomGame.LUDO) "LUDO" else "SNAKES") { popUpTo("home") }
+        }
+        var openedMatch by rememberSaveable { mutableStateOf<Int?>(null) }
+        LaunchedEffect(onlineMatch, room.inRoom) {
+            if (onlineMatch != null && onlineMatch != openedMatch) { openedMatch = onlineMatch; openBoard() }
+            else if (onlineMatch == null) { openedMatch = null; backToRoom() }
+        }
+        val speaking = speakingMembers(room, voice).mapTo(HashSet()) { room.lobby.playerOf(it) } - -1
+
+        Column(Modifier.fillMaxSize()) {
+        if (room.inRoom) RoomBar(roomVm, Modifier.statusBarsPadding())
+        NavHost(nav, startDestination = "home", modifier = Modifier.weight(1f)
+            .then(if (room.inRoom) Modifier.consumeWindowInsets(WindowInsets.statusBars) else Modifier)) {
             composable("home") {
                 val slots by c.saves.observeSlots().collectAsStateWithLifecycle(emptyList())
                 HomeScreen(
                     slots = slots,
-                    profileName = activeProfile?.name ?: defaultName,
+                    profileName = username.ifBlank { defaultName },
                     rankName = Progression.rankFor(activeProfile?.xp ?: 0).title,
                     onResume = { slot ->
                         scope.launch {
@@ -122,7 +172,13 @@ class MainActivity : ComponentActivity() {
                 val type = GameType.valueOf(entry.arguments?.getString("type") ?: "LUDO")
                 SetupScreen(
                     initialType = type,
-                    profileName = activeProfile?.name ?: defaultName,
+                    profileName = username,
+                    onProfileName = { name ->
+                        roomVm.setName(name)
+                        activeProfile?.let { p -> scope.launch { c.profiles.rename(p.id, name.ifBlank { defaultName }, p.colorIndex) } }
+                    },
+                    roomPanel = { t -> RoomPanel(roomVm, if (t == GameType.LUDO) RoomGame.LUDO else RoomGame.SNAKES, onOpenBoard = ::openBoard) },
+                    inRoom = room.inRoom,
                     profileId = activeProfile?.id,
                     themeId = settings.themeId,
                     onThemeChange = { id -> update { it.copy(themeId = id) } },
@@ -149,6 +205,24 @@ class MainActivity : ComponentActivity() {
                 LaunchedEffect(settings.animationSpeed) { vm.setAnimationSpeed(settings.animationSpeed) }
                 LudoBoardScreen(vm, undoForMatch, onExit = { nav.popBackStack("home", inclusive = false) },
                     onAudio = { nav.navigate("audio") }, onSettings = { nav.navigate("settings") })
+            }
+            composable("room/ludo/{match}") { entry ->
+                val launch = remember(entry) { roomVm.room.ludoMatch()?.let { LudoLaunch.Online(it, it.me, activeProfile?.id) } }
+                    ?: run { LaunchedEffect(Unit) { nav.popBackStack("home", inclusive = false) }; return@composable }
+                val vm: LudoBoardViewModel = viewModel(factory = LudoBoardViewModel.Factory(launch, sessionSettings(false, false), c.saves, c.history, c.feedback))
+                val over = vm.ui.collectAsStateWithLifecycle().value.result != null
+                LudoBoardScreen(vm, undoAllowed = false, online = true, speaking = speaking,
+                    // After the match the host reopens the lobby for everyone; leaving mid-match leaves the room.
+                    onExit = { if (!over) { roomVm.leave(); nav.popBackStack("home", inclusive = false) } else { roomVm.room.backToLobby(); backToRoom() } },
+                    onAudio = { nav.navigate("audio") }, onSettings = { nav.navigate("settings") })
+            }
+            composable("room/snl/{match}") { entry ->
+                val online = remember(entry) { roomVm.room.snakesMatch()?.let { SnlOnline(it, it.me, activeProfile?.id) } }
+                    ?: run { LaunchedEffect(Unit) { nav.popBackStack("home", inclusive = false) }; return@composable }
+                val vm: SnlViewModel = viewModel(factory = SnlViewModel.Factory(null, sessionSettings(false, false), c.saves, c.history, c.feedback, online))
+                val over = vm.ui.collectAsStateWithLifecycle().value.result != null
+                SnlBoardScreen(vm, online = true, speaking = speaking,
+                    onExit = { if (!over) { roomVm.leave(); nav.popBackStack("home", inclusive = false) } else { roomVm.room.backToLobby(); backToRoom() } })
             }
             composable("snl") {
                 val initial = remember { c.pendingSnl } ?: run { nav.popBackStack(); return@composable }
@@ -191,6 +265,7 @@ class MainActivity : ComponentActivity() {
                     onBack = { nav.popBackStack() },
                 )
             }
+        }
         }
     }
 }
