@@ -34,7 +34,7 @@ dependencyResolutionManagement {
 rootProject.name = "LudoSovereign"
 
 // Pure-Kotlin modules: build and test anywhere with a JDK 17+.
-include(":core:engine", ":core:ai", ":core:session", ":core:audio")
+include(":core:engine", ":core:ai", ":core:session", ":core:audio", ":core:room")
 
 // Android modules: only when an Android SDK is available (ANDROID_HOME or local.properties sdk.dir).
 val androidSdkAvailable = System.getenv("ANDROID_HOME") != null ||
@@ -45,9 +45,11 @@ if (androidSdkAvailable) {
     include(
         ":core:data",
         ":core:sound",
+        ":core:voice",
         ":core:designsystem",
         ":feature:home",
         ":feature:setup",
+        ":feature:room",
         ":feature:board",
         ":feature:audiostudio",
         ":feature:stats",

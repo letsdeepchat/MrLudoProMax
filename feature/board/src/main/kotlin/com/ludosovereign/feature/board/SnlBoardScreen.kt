@@ -207,10 +207,10 @@ private fun SnlCanvas(game: SnlState, seq: Long, events: List<SnlEvent>, onStep:
     LaunchedEffect(seq) {
         for (e in events) when (e) {
             is SnlEvent.Moved -> for (c in (e.from + 1)..e.to) {
-                anims[e.player].animateTo(cellCenter(layout, c, 1f), tween(110, easing = LinearEasing)); onStep()
+                anims[e.player].animateTo(cellCenter(layout, c, 1f), tween(SnlSession.HOP_MS.toInt(), easing = LinearEasing)); onStep()
             }
-            is SnlEvent.LadderClimb -> anims[e.player].animateTo(cellCenter(layout, e.to, 1f), tween(650, easing = FastOutSlowInEasing))
-            is SnlEvent.SnakeSlide -> anims[e.player].animateTo(cellCenter(layout, e.to, 1f), tween(850, easing = FastOutSlowInEasing))
+            is SnlEvent.LadderClimb -> anims[e.player].animateTo(cellCenter(layout, e.to, 1f), tween(SnlSession.LADDER_MS.toInt(), easing = FastOutSlowInEasing))
+            is SnlEvent.SnakeSlide -> anims[e.player].animateTo(cellCenter(layout, e.to, 1f), tween(SnlSession.SNAKE_MS.toInt(), easing = FastOutSlowInEasing))
             else -> Unit
         }
         game.positions.forEachIndexed { i, p -> anims[i].snapTo(cellCenter(layout, p, 1f)) }

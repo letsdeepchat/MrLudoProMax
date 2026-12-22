@@ -49,6 +49,8 @@ object LudoEngine {
      */
     fun legalMoves(state: GameState, dice: Int = state.dice): IntArray {
         if (state.phase == Phase.GAME_OVER || dice !in 1..6) return EMPTY
+        val opener = openingToken(state, dice)
+        if (opener >= 0) return intArrayOf(opener)
         val tpp = state.tokensPerPlayer
         val out = IntArray(tpp * state.config.playerCount)
         var n = 0
@@ -67,11 +69,28 @@ object LudoEngine {
         return out.copyOf(n)
     }
 
+    /**
+     * The yard token that [RuleSet.autoOpen] brings out with [dice], or -1 when the rule is off, the
+     * roll opens nothing, or the yard is empty. Always the lowest id, so the choice is deterministic.
+     */
+    fun openingToken(state: GameState, dice: Int = state.dice): Int {
+        if (!state.rules.autoOpen || !state.rules.releasesOn(dice)) return -1
+        val tpp = state.tokensPerPlayer
+        for (player in state.controllablePlayers()) {
+            for (id in player * tpp until (player + 1) * tpp) if (state.tokens[id] == BASE) return id
+        }
+        return -1
+    }
+
+    /** True when the pending move is an automatic yard exit that must play without any input. */
+    fun isAutoOpening(state: GameState): Boolean = state.phase == Phase.AWAITING_MOVE && openingToken(state) >= 0
+
     /** True if [tokenId] (or an equivalent stacked twin) may be moved with the pending dice. */
     fun isLegal(state: GameState, tokenId: Int): Boolean {
         if (state.phase != Phase.AWAITING_MOVE) return false
         val owner = state.ownerOf(tokenId)
         if (owner !in state.controllablePlayers()) return false
+        if (openingToken(state) >= 0) return state.tokens[tokenId] == BASE
         return targetProgress(state, tokenId, state.dice) != null
     }
 

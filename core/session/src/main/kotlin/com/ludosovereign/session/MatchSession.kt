@@ -1,5 +1,6 @@
 package com.ludosovereign.session
 
+import com.ludosovereign.ai.AutoPilotBot
 import com.ludosovereign.ai.UnbeatableEngine
 import com.ludosovereign.ai.LudoBot
 import com.ludosovereign.ai.MoveAnalysis
@@ -12,7 +13,7 @@ import com.ludosovereign.engine.LudoEngine
 import com.ludosovereign.engine.MatchLog
 import com.ludosovereign.engine.Phase
 import com.ludosovereign.engine.PlayerKind
-import com.ludosovereign.engine.SixSchedule
+import com.ludosovereign.engine.SixWindow
 import com.ludosovereign.engine.StateCodec
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -30,7 +31,6 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import kotlin.random.Random
 
 data class SessionSettings(
     /** Play the only legal move automatically. */
@@ -46,13 +46,15 @@ data class SessionSettings(
     /** User animation speed: 1 = normal, 2 = twice as fast. */
     val animationSpeed: Float = 1f,
     /**
-     * Ludo six pacing ([SixSchedule]): no six in a player's turns 1–5, a guaranteed six in turns 6–8.
+     * Ludo per-player six window ([SixWindow]): never more than six rolls between a player's sixes.
      * On in the app; off by default so engine-level tests can script raw dice.
      */
     val guaranteedSixes: Boolean = false,
 ) {
     val rollMs get() = if (fastAnimations) rollAnimationMs / 2 else rollAnimationMs
     val moveMs get() = if (fastAnimations) moveAnimationMs / 2 else moveAnimationMs
+    /** Snakes & Ladders pause after the pawn has arrived. */
+    val turnPauseMs get() = moveMs * TurnPacing.SNL_TURN_PAUSE_MS / TurnPacing.BASE_SNL_TURN_PAUSE_MS
     val timings: AnimationTimings
         get() = AnimationTimings().scaled((if (fastAnimations) 0.6f else 1f) * AnimationTimings.factorFor(animationSpeed))
 }
@@ -85,12 +87,31 @@ data class LudoUiState(
     val result: MatchResult? = null,
     /** Player whose settled dice face is on show during the post-roll hold, or -1. */
     val revealingPlayer: Int = -1,
+    /** Online players who are disconnected; a bot is playing for them until they return. */
+    val awayPlayers: Set<Int> = emptySet(),
 ) {
     /**
      * Whose turn the board should show: the roller while their number is on show (even when the
      * engine already passed the turn because the roll had no move), otherwise [GameState.current].
      */
     val turnPlayer: Int get() = if (revealingPlayer >= 0) revealingPlayer else game.current
+}
+
+/**
+ * What a Ludo board needs from a match, wherever the rules run: [MatchSession] on this device, or a
+ * mirrored match in an online room.
+ */
+interface LudoMatch {
+    val ui: StateFlow<LudoUiState>
+    fun start(scope: CoroutineScope): Job?
+    fun stop()
+    fun roll()
+    fun move(tokenId: Int)
+    fun undo() {}
+    fun setPaused(value: Boolean) {}
+    fun setAnimationSpeed(speed: Float) {}
+    fun toggleAuto(player: Int) {}
+    fun endNow() {}
 }
 
 /**
@@ -115,9 +136,9 @@ class MatchSession(
      * and switches itself off [AUTO_BOT_LIMIT_MS] after it was enabled.
      */
     private val autoBotFactory: () -> LudoBot = { UnbeatableEngine(boosted = true) },
-    /** Replaces a banned six with a uniform 1..5 under [SessionSettings.guaranteedSixes]. */
-    private val scheduleRandom: Random = Random.Default,
-) {
+    /** First event sequence number; a match taken over from another device continues its numbering. */
+    initialSeq: Long = 0,
+) : LudoMatch {
     private sealed interface Intent {
         data object Roll : Intent
         data class Move(val tokenId: Int) : Intent
@@ -132,30 +153,32 @@ class MatchSession(
     private val startedAt = clock()
     private var undoPoint: Triple<GameState, MatchLog, MatchStats>? = null
     private val intents = Channel<Intent>(Channel.UNLIMITED)
-    private var seq = 0L
+    private var seq = initialSeq
     private var job: Job? = null
     private val autoPlayers = LinkedHashSet<Int>()
     /** [clock] time at which each active Auto-Bot switches itself off. */
     private val autoEndsAt = HashMap<Int, Long>()
     private val autoBot: LudoBot by lazy { autoBotFactory() }
     private var endRequested = false
+    private val awayPlayers = LinkedHashSet<Int>()
+    private val awayBot: LudoBot by lazy { AutoPilotBot() }
 
-    private val _ui = MutableStateFlow(LudoUiState(game = initial, stats = initialStats, autoSpent = spentFrom(initialStats)))
-    val ui: StateFlow<LudoUiState> = _ui.asStateFlow()
+    private val _ui = MutableStateFlow(LudoUiState(game = initial, eventSeq = initialSeq, stats = initialStats, autoSpent = spentFrom(initialStats)))
+    override val ui: StateFlow<LudoUiState> = _ui.asStateFlow()
 
     val log: MatchLog get() = matchLog
 
-    fun start(scope: CoroutineScope): Job = scope.launch { runLoop() }.also { job = it }
-    fun stop() { job?.cancel() }
+    override fun start(scope: CoroutineScope): Job = scope.launch { runLoop() }.also { job = it }
+    override fun stop() { job?.cancel() }
 
     /** Accepted only while the session is waiting for that exact input; taps at any other time are dropped. */
-    fun roll() { if (acceptsHuman(TurnPhase.WAITING_FOR_ROLL)) intents.trySend(Intent.Roll) }
-    fun move(tokenId: Int) { if (acceptsHuman(TurnPhase.SELECTING_TOKEN)) intents.trySend(Intent.Move(tokenId)) }
-    fun undo() { if (_ui.value.awaitingHuman) intents.trySend(Intent.Undo) }
-    fun setPaused(value: Boolean) { pausedFlow.value = value; _ui.update { it.copy(paused = value) } }
+    override fun roll() { if (acceptsHuman(TurnPhase.WAITING_FOR_ROLL)) intents.trySend(Intent.Roll) }
+    override fun move(tokenId: Int) { if (acceptsHuman(TurnPhase.SELECTING_TOKEN)) intents.trySend(Intent.Move(tokenId)) }
+    override fun undo() { if (_ui.value.awaitingHuman) intents.trySend(Intent.Undo) }
+    override fun setPaused(value: Boolean) { pausedFlow.value = value; _ui.update { it.copy(paused = value) } }
 
     /** Applies a new user animation speed immediately, including to a match already in progress. */
-    fun setAnimationSpeed(speed: Float) {
+    override fun setAnimationSpeed(speed: Float) {
         if (speed == settings.animationSpeed) return
         settings = settings.copy(animationSpeed = speed)
         _ui.update { it.copy(timings = t) }
@@ -166,7 +189,7 @@ class MatchSession(
      * It is single-use: a player may switch it on once per match, and once they switch it off again
      * the toggle stays revoked until the match ends (also across save and resume).
      */
-    fun toggleAuto(player: Int) {
+    override fun toggleAuto(player: Int) {
         if (player !in game.config.players.indices || game.config.players[player].kind != PlayerKind.HUMAN) return
         if (player in autoPlayers) {
             autoPlayers.remove(player)
@@ -194,13 +217,24 @@ class MatchSession(
         publishAuto()
     }
 
+    /**
+     * Marks an online player as gone (or back). While away, a Casual-strength bot with ordinary dice
+     * plays their turns so the match never stalls; unlike the Auto-Bot it has no limit and no boost.
+     */
+    fun setAway(player: Int, away: Boolean) {
+        if (player !in game.config.players.indices || game.config.players[player].kind != PlayerKind.HUMAN) return
+        if (!(if (away) awayPlayers.add(player) else awayPlayers.remove(player))) return
+        _ui.update { it.copy(awayPlayers = awayPlayers.toSet()) }
+        intents.trySend(Intent.Wake)
+    }
+
     /** True while [player] may still switch the Auto-Bot on. */
     fun canEnableAuto(player: Int): Boolean = player !in autoPlayers && !stats.players[player].autoBotUsed
 
     private fun spentFrom(s: MatchStats): Set<Int> = s.players.indices.filter { s.players[it].autoBotUsed }.toSet()
 
     /** Ends the match now with standings ranked by progress (offered once someone has finished). */
-    fun endNow() {
+    override fun endNow() {
         if (game.phase == Phase.GAME_OVER) return
         endRequested = true
         intents.trySend(Intent.Wake)
@@ -217,6 +251,7 @@ class MatchSession(
     private fun botFor(player: Int): LudoBot? = when {
         isBot(player) -> bots.getValue(player)
         player in autoPlayers -> autoBot
+        player in awayPlayers -> awayBot
         else -> null
     }
 
@@ -259,8 +294,8 @@ class MatchSession(
     }
 
     /**
-     * Tumbles the dice for [rollMs], applies the roll (shaped by [SixSchedule] when enabled), then
-     * holds the settled face for [AnimationTimings.DICE_REVEAL_MS] (1.2 s, every player, every phase, every speed)
+     * Tumbles the dice for [rollMs], applies the roll (shaped by [SixWindow] when enabled), then
+     * holds the settled face for [TurnPacing.DICE_REVEAL_MS] (every player, every phase, every speed)
      * before any pawn may move.
      */
     private suspend fun rollDice(player: Int, value: suspend () -> Int) {
@@ -274,17 +309,16 @@ class MatchSession(
             pick.await()
         }
         val v = if (settings.guaranteedSixes) {
-            val out = SixSchedule.roll(stats.sixSchedule, player, game.config.playerCount, raw,
-                game.rules.tripleSixForfeit) { scheduleRandom.nextInt(1, 6) }
-            stats = stats.copy(sixSchedule = out.state)
+            val out = SixWindow.roll(stats.sixWindow, player, game.config.playerCount, raw)
+            stats = stats.copy(sixWindow = out.state)
             out.value
         } else raw
         val events = apply(GameAction.Roll(v), TurnPhase.NEXT_TURN)
         // Keep the roller's pod and number up for the whole hold, including a roll with no move.
         _ui.update { it.copy(revealingPlayer = player) }
-        delay(maxOf(AnimationTimings.DICE_REVEAL_MS, t.settleMs))
+        delay(maxOf(TurnPacing.DICE_REVEAL_MS, t.settleMs))
         _ui.update { it.copy(revealingPlayer = -1) }
-        if (game.phase != Phase.AWAITING_MOVE) delay(t.turnGapMs + if (events.any { it is GameEvent.TripleSixForfeit }) t.impactMs * 3 else 0)
+        if (game.phase != Phase.AWAITING_MOVE) delay(t.turnGapMs + if (events.any { it is GameEvent.TripleSixForfeit }) t.forfeitPauseMs else 0)
     }
 
     private suspend fun botStep(bot: LudoBot) {
@@ -295,7 +329,7 @@ class MatchSession(
                 // A visible beat before the bot picks up the dice.
                 delay(t.botThinkMs)
                 awaitUnpaused()
-                // rollDice holds the settled face for a full second before the pawn moves.
+                // rollDice holds the settled face before the pawn moves.
                 rollDice(player) { withContext(aiDispatcher) { bot.chooseDice(snapshot) } ?: dice.roll() }
             }
             Phase.AWAITING_MOVE -> {
@@ -332,9 +366,12 @@ class MatchSession(
             }
             Phase.AWAITING_MOVE -> {
                 val legal = LudoEngine.legalMoves(game)
-                if (settings.autoMove && legal.size == 1) {
+                // Leaving the yard is automatic whatever the auto-move setting says: no tap, no timer.
+                val opening = LudoEngine.isAutoOpening(game)
+                if (opening || (settings.autoMove && legal.size == 1)) {
                     delay(t.autoMovePauseMs)
-                    rememberUndo()
+                    // Undoing an automatic opening would only replay it.
+                    if (opening) undoPoint = null else rememberUndo()
                     applyMove(legal[0])
                     return
                 }
@@ -387,9 +424,9 @@ class MatchSession(
         // Undo rewinds the move, never the spent Auto-Bot chance.
         val spent = stats
         game = point.first; matchLog = point.second
-        // Rolls are never undone either, so the six-pacing ledger stays where it is.
+        // Rolls are never undone either, so the six window stays where it is.
         stats = MatchStats(point.third.players.mapIndexed { i, p -> p.copy(autoBotUsed = p.autoBotUsed || spent.players[i].autoBotUsed) },
-            spent.sixSchedule)
+            spent.sixWindow)
         publish(emptyList(), TurnPhase.NEXT_TURN)
         checkpoint()
     }

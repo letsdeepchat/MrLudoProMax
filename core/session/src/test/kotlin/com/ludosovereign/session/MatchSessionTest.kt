@@ -4,6 +4,7 @@ import com.ludosovereign.ai.BotFactory
 import com.ludosovereign.engine.BoardTopology
 import com.ludosovereign.engine.BoardTopology.Companion.BASE
 import com.ludosovereign.engine.BotTier
+import com.ludosovereign.engine.GameAction
 import com.ludosovereign.engine.GameState
 import com.ludosovereign.engine.LudoEngine
 import com.ludosovereign.engine.MatchConfig
@@ -290,12 +291,12 @@ class MatchSessionTest {
         val rolledAt = testScheduler.currentTime
         assertEquals(Phase.AWAITING_MOVE, session.ui.value.game.phase)
         assertEquals(4, session.ui.value.game.dice, "the rolled number is on screen")
-        // The face stays up for the mandatory 1.2 s reveal before any pawn moves.
-        testScheduler.advanceTimeBy(AnimationTimings.DICE_REVEAL_MS - 30); runCurrent()
+        // The face stays up for the mandatory post-roll reveal before any pawn moves.
+        testScheduler.advanceTimeBy(TurnPacing.DICE_REVEAL_MS - 30); runCurrent()
         assertEquals(Phase.AWAITING_MOVE, session.ui.value.game.phase, "still showing the number at +${testScheduler.currentTime - rolledAt} ms")
         advanceUntilIdle()
         assertEquals(1, session.ui.value.game.current)
-        assertTrue(AnimationTimings.DICE_REVEAL_MS in 1000L..1500L, "a 1 to 1.5 second pause")
+        assertEquals(840L, TurnPacing.DICE_REVEAL_MS, "post-roll shortened by 30 %")
         job.cancel()
     }
 
@@ -396,36 +397,76 @@ class MatchSessionTest {
 
     // ---- 1.5.0: dice pacing, guaranteed sixes, boosted Auto-Bot ----------------------------------
 
-    @Test fun guaranteedSixesFollowTheTurnScheduleInALiveMatch() = runTest {
-        val cfg = MatchConfig.create(BoardTopology.CLASSIC_4, RuleSet.classic(),
-            listOf(bot(BotTier.CASUAL), bot(BotTier.CASUAL)))
+    @Test fun noPlayerWaitsMoreThanSixRollsInALiveMatch() = runTest {
+        val cfg = MatchConfig.create(BoardTopology.CLASSIC_4, RuleSet.classic().copy(autoOpen = true), List(4) { bot(BotTier.CASUAL) })
         val bots = cfg.players.indices.associateWith { BotFactory.create(BotTier.CASUAL, Random(it), budgetMs = 3) }
         val session = MatchSession(LudoEngine.newGame(cfg), bots = bots, dice = SeededDice(11),
-            settings = SessionSettings(guaranteedSixes = true), aiDispatcher = StandardTestDispatcher(testScheduler),
-            scheduleRandom = Random(5))
+            settings = SessionSettings(guaranteedSixes = true), aiDispatcher = StandardTestDispatcher(testScheduler))
         val job = session.start(this)
-        // Run long enough for both players to pass turn 8.
-        while (session.ui.value.stats.sixSchedule.turns.let { it.size < 2 || it.min() < 9 }) {
-            testScheduler.advanceTimeBy(200); runCurrent()
-        }
-        job.cancel()
-        // Rebuild per-player turn numbers from the log and check the rule.
-        val replay = session.log.actions.filterIsInstance<com.ludosovereign.engine.GameAction.Roll>().map { it.value }
+        advanceUntilIdle(); job.cancel()
         var g = LudoEngine.newGame(cfg)
-        val turn = IntArray(2); var last = -1
-        val sixTurns = Array(2) { ArrayList<Int>() }
+        val gap = IntArray(4)
+        var openings = 0
         for (a in session.log.actions) {
-            if (a is com.ludosovereign.engine.GameAction.Roll) {
-                if (g.current != last) { turn[g.current]++; last = g.current }
-                if (a.value == 6) sixTurns[g.current] += turn[g.current]
+            if (a is GameAction.Roll) {
+                val p = g.current
+                gap[p]++
+                assertTrue(gap[p] <= 6, "player $p waited ${gap[p]} rolls")
+                if (a.value == 6) gap[p] = 0
+            } else if (LudoEngine.isAutoOpening(g)) {
+                openings++
+                assertEquals(BASE, g.tokens[(a as GameAction.MoveToken).tokenId], "a six always opens while the yard has pawns")
             }
             g = LudoEngine.reduce(g, a)
         }
-        assertTrue(replay.isNotEmpty())
-        for (p in 0..1) {
-            assertTrue(sixTurns[p].none { it <= 5 }, "player $p: six in turns 1-5 ${sixTurns[p]}")
-            assertTrue(sixTurns[p].any { it in 6..8 }, "player $p: no six in turns 6-8 ${sixTurns[p]}")
+        assertTrue(openings >= 16, "all four pawns of every bot came out automatically ($openings openings)")
+    }
+
+    /** All four pawns of a human leave the yard on sixes with nothing but dice taps, even with auto-move off. */
+    @Test fun humanOpensAllFourPawnsWithoutATokenTap() = runTest {
+        val cfg = MatchConfig.create(BoardTopology.CLASSIC_4, RuleSet.classic().copy(autoOpen = true, tripleSixForfeit = false),
+            listOf(human, human.copy(name = "Friend")))
+        val session = MatchSession(LudoEngine.newGame(cfg), bots = emptyMap(), dice = ScriptedDice(6, 6, 6, 6, 6),
+            settings = SessionSettings(autoMove = false, undoEnabled = true), aiDispatcher = StandardTestDispatcher(testScheduler))
+        val job = session.start(this)
+        runCurrent()
+        for (n in 1..4) {
+            session.roll(); advanceUntilIdle()
+            val s = session.ui.value
+            assertEquals(n, s.game.tokens.take(4).count { it == 0 }, "pawn $n is on the start square")
+            assertEquals(0, s.game.current, "the six still grants its bonus roll")
+            assertEquals(TurnPhase.WAITING_FOR_ROLL, s.turnPhase)
+            assertFalse(s.canUndo)
         }
+        // Yard empty: a six is an ordinary move again and the human picks... here all four are stacked, so wait for the tap.
+        session.roll(); advanceUntilIdle()
+        assertEquals(TurnPhase.SELECTING_TOKEN, session.ui.value.turnPhase)
+        session.move(0); advanceUntilIdle()
+        assertEquals(6, session.ui.value.game.tokens[0])
+        job.cancel()
+    }
+
+    @Test fun openingTakesPriorityButOtherRollsStayManual() = runTest {
+        val cfg = MatchConfig.create(BoardTopology.CLASSIC_4, RuleSet.classic().copy(autoOpen = true), listOf(human, human.copy(name = "Friend")))
+        val tokens = IntArray(8) { BASE }.also { it[0] = 10; it[1] = 20 }
+        val session = MatchSession(GameState(cfg, tokens, 0, Phase.AWAITING_ROLL), bots = emptyMap(), dice = ScriptedDice(6, 3),
+            aiDispatcher = StandardTestDispatcher(testScheduler))
+        val job = session.start(this)
+        runCurrent()
+        session.roll(); advanceUntilIdle()
+        assertEquals(listOf(10, 20, 0, BASE), session.ui.value.game.tokens.take(4))
+        session.roll(); advanceUntilIdle()
+        assertEquals(TurnPhase.SELECTING_TOKEN, session.ui.value.turnPhase, "a 3 is still the player's choice")
+        assertEquals(3, session.ui.value.legalMoves.size)
+        job.cancel()
+    }
+
+    @Test fun everyTurnPauseIsThirtyPercentShorter() {
+        val t = SessionSettings().timings
+        assertEquals(0.70f, TurnPacing.TURN_PACE_MULTIPLIER)
+        assertEquals(listOf(840L, 98L, 126L, 84L, 224L, 294L, 245L),
+            listOf(TurnPacing.DICE_REVEAL_MS, t.settleMs, t.autoMovePauseMs, t.turnGapMs, t.botThinkMs, t.forfeitPauseMs, SessionSettings().turnPauseMs))
+        assertEquals(listOf(380L, 235L, 300L, 420L), listOf(t.rollMs, t.hopMs, t.exitMs, t.retreatMs), "animations keep their speed")
     }
 
     @Test fun humanRollHoldsTheFaceBeforeAnyMove() = runTest {
@@ -438,8 +479,8 @@ class MatchSessionTest {
         session.roll(); runCurrent()
         testScheduler.advanceTimeBy(SessionSettings().timings.rollMs + 1); runCurrent()
         assertEquals(3, session.ui.value.game.dice, "the face is on screen")
-        testScheduler.advanceTimeBy(AnimationTimings.DICE_REVEAL_MS - 20); runCurrent()
-        assertEquals(TurnPhase.NEXT_TURN, session.ui.value.turnPhase, "no pawn may be picked during the 1.2 s hold")
+        testScheduler.advanceTimeBy(TurnPacing.DICE_REVEAL_MS - 20); runCurrent()
+        assertEquals(TurnPhase.NEXT_TURN, session.ui.value.turnPhase, "no pawn may be picked during the post-roll hold")
         testScheduler.advanceTimeBy(40); runCurrent()
         assertEquals(TurnPhase.SELECTING_TOKEN, session.ui.value.turnPhase)
         job.cancel()
@@ -491,7 +532,7 @@ class MatchSessionTest {
         session.roll(); runCurrent()
         testScheduler.advanceTimeBy(SessionSettings().timings.rollMs + 1); runCurrent()
         assertEquals(1, session.ui.value.game.current, "the turn has passed in the engine")
-        testScheduler.advanceTimeBy(AnimationTimings.DICE_REVEAL_MS - 20); runCurrent()
+        testScheduler.advanceTimeBy(TurnPacing.DICE_REVEAL_MS - 20); runCurrent()
         assertFalse(session.ui.value.awaitingHuman, "Friend is not asked to roll while the 3 is still on show")
         assertEquals(0, session.ui.value.turnPlayer, "the board still shows the roller's pod and number")
         advanceUntilIdle()

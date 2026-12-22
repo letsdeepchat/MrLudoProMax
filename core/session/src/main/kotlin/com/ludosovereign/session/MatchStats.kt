@@ -3,7 +3,7 @@ package com.ludosovereign.session
 import com.ludosovereign.engine.GameEvent
 import com.ludosovereign.engine.GameState
 import com.ludosovereign.engine.MatchConfig
-import com.ludosovereign.engine.SixScheduleState
+import com.ludosovereign.engine.SixWindowState
 import kotlinx.serialization.Serializable
 
 /** Per-player counters for one match, folded from [GameEvent]s. */
@@ -36,8 +36,8 @@ data class PlayerMatchStats(
 @Serializable
 data class MatchStats(
     val players: List<PlayerMatchStats>,
-    /** Turn ledger for the guaranteed-six pacing; saved with the stats so it survives save and resume. */
-    val sixSchedule: SixScheduleState = SixScheduleState(),
+    /** Rolls since each player's last six; saved with the stats so it survives save and resume. */
+    val sixWindow: SixWindowState = SixWindowState(),
 ) {
     companion object {
         fun empty(config: MatchConfig) = MatchStats(List(config.playerCount) { PlayerMatchStats() })
